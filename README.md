@@ -77,6 +77,7 @@ npm run rsi -- help
 - **比新舊版：** `npm run rsi -- compare 舊.jsonl 新.jsonl`，兩邊各跑 3 次以上，看是真進步還是運氣。
 - **審核頁：** `http://127.0.0.1:4777/`，只有這台電腦打得開。
 - **手機：** 用 Tailscale。跑 `npm run rsi -- phone <你的Mac>.ts.net`，再跑 `tailscale serve --bg 4777`。
+- **讀哪個版本：** 每輪先 `git fetch`。本機分支落後時改讀遠端的最新版，不會動你的分支。
 - **資料：** 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。讀程式碼時，內容會經過你登入的 Claude Code。
 - **機密檔：** `.env`、金鑰、secret 這類檔名會先拿掉才給模型讀。其他要排除的路徑加到 `research.exclude`。
 - **用量：** 通讀一次最多 15 美元（`research.maxBudgetUsd`），其他每次呼叫最多 5 美元（`claude.maxBudgetUsd`）。

@@ -6,7 +6,7 @@ import { baseEnv, REQUIRED_FLAGS } from './claude.js';
 import { compareRuns, loadRuns, useExam } from './compare.js';
 import { autoConfigure } from './detect.js';
 import { experimentBlockers, loadConfig, patchConfig, REPO_ROOT, rsiHome } from './config.js';
-import { checkEvals, git } from './experiment.js';
+import { checkEvals, freshBase, git } from './experiment.js';
 import { labOnline } from './lab.js';
 import { loadRules, record, setRule } from './learn.js';
 import { acquireLock, experimentsThisWeek, runOnce, runOne } from './loop.js';
@@ -117,7 +117,7 @@ const commands = {
     if (args[0] === 'off') { console.log(await uninstall()); return; }
     if (args[0] !== 'on') throw new Error('用 auto on 或 auto off');
     const { branch, versions } = await autoConfigure(cfg);
-    console.log(`✓ 使用 ${path.basename(cfg.projectPath)} 的 ${branch} 分支`);
+    console.log(`✓ 使用 ${path.basename(cfg.projectPath)} 的 ${branch} 分支${cfg.baseBranch === branch ? '' : '，讀遠端的最新版'}`);
     for (const w of cfg.watch) console.log(w.version ? `✓ ${w.package}${w.where ? `（${w.where}）` : ''} ${w.version}${w.versionFrom === 'repo' ? '，從 repo 讀到的' : ''}` : `－ ${w.package} 不知道版本${versions[w.package]?.length ? `，repo 裡有 ${versions[w.package].join('、')}` : ''}`);
     console.log(`✓ ${await install(cfg, Number(opt('hour') ?? 10), { ui: true })}`);
     const url = `http://127.0.0.1:${cfg.ui.port}/`;
@@ -159,7 +159,7 @@ const commands = {
   async study(cfg) {
     const release = acquireLock(cfg.home);
     if (!release) throw new Error('有其他工作在跑，等它結束再試');
-    try { const m = await study(cfg, { force: true }); console.log(`讀完 ${m.files} 個檔案，找到 ${m.map.weaknesses.length} 個弱點`); } finally { release(); }
+    try { cfg.baseBranch = await freshBase(cfg); const m = await study(cfg, { force: true }); console.log(`讀完 ${m.files} 個檔案，找到 ${m.map.weaknesses.length} 個弱點`); } finally { release(); }
   },
   async experiment(cfg) { const r = await runOne(cfg, need(args[0])); console.log(`${r.outcome}：${r.reason || ''}`); },
 

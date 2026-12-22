@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { patchConfig } from './config.js';
-import { git } from './experiment.js';
+import { freshBase, git } from './experiment.js';
 
 export async function detectBranch(cfg, prefer = ['dev', 'develop', 'main', 'master']) {
   const ok = async (b) => (await git(cfg.projectPath, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`], { allowFail: true })).code === 0;
@@ -74,6 +74,7 @@ export async function autoConfigure(cfg) {
   const branch = await detectBranch(cfg);
   if (!branch) throw new Error('ai-forge 裡找不到 dev、develop、main 或 master 分支，請在 config.json 填 baseBranch');
   cfg.baseBranch = branch;
+  cfg.baseBranch = await freshBase(cfg);
   const versions = await detectVersions(cfg);
   patchConfig(cfg.home, (raw) => {
     raw.baseBranch = branch;

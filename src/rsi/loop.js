@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { experimentBlockers } from './config.js';
 import { detectFloating } from './detect.js';
-import { git, runExperiment } from './experiment.js';
+import { freshBase, git, runExperiment } from './experiment.js';
 import { runLab } from './lab.js';
 import { distill, loadRules, record } from './learn.js';
 import { loadBacklog, propose, updateProposal } from './propose.js';
@@ -77,6 +77,7 @@ export async function runOnce(cfg, { deps = {}, log: rawLog = console.log } = {}
   let alerts = [];
   cfg.approvedRules = loadRules(cfg).filter((r) => r.status === 'active').map((r) => r.text);
   try {
+    cfg.baseBranch = await freshBase(cfg);
     for (const t of await syncMerged(cfg)) notes.push(`已採用：${t}`);
     log('[1/4] 看新消息');
     sensed = await sense(cfg, { ...deps.sense, log });
@@ -152,6 +153,7 @@ export async function runOne(cfg, id, { deps = {}, log: rawLog = console.log } =
   const release = acquireLock(cfg.home);
   if (!release) throw new Error('有其他工作在跑，等它結束再試');
   try {
+    cfg.baseBranch = await freshBase(cfg);
     let p = loadBacklog(cfg).find((x) => x.id === id);
     if (!p) throw new Error('找不到這個提案');
     if (!['ready', 'needs-approval', 'needs-eval', 'needs-setup', 'queued', 'eval-broken'].includes(p.status)) throw new Error(`這個提案現在不能執行（${p.status}）`);

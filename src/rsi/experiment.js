@@ -14,6 +14,16 @@ export async function git(cwd, args, { allowFail = false } = {}) {
   return r;
 }
 
+// 你的本機分支常常落後遠端。先抓遠端的新版，本機沒有自己的 commit 時就改讀 origin 那份。只更新 origin 的紀錄，不動你的分支和檔案；連不上就照舊。
+export async function freshBase(cfg) {
+  const name = cfg.baseBranch.replace(/^origin\//, '');
+  const remote = `origin/${name}`;
+  await exec(['git', '-C', cfg.projectPath, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+    'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', name], { env: { ...baseEnv(['SSH_AUTH_SOCK']), GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 60000 });
+  const r = await git(cfg.projectPath, ['merge-base', '--is-ancestor', cfg.baseBranch, remote], { allowFail: true });
+  return r.code === 0 ? remote : cfg.baseBranch;
+}
+
 // 給寫程式的模型看的只有提案欄位，沒有新聞原文、網址或保留評測
 export function coderPrompt(cfg, p) {
   const f = (k) => String(p[k] || '').replace(/https?:\/\/\S+/g, '[網址已移除]');

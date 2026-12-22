@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { compareRuns, loadRuns, useExam } from '../src/rsi/compare.js';
 import { loadConfig, validate } from '../src/rsi/config.js';
 import { autoConfigure, detectFloating, detectTests } from '../src/rsi/detect.js';
 import { compareMetric, readScore } from '../src/rsi/evaluate.js';
-import { checkEvals, runExperiment } from '../src/rsi/experiment.js';
+import { checkEvals, freshBase, runExperiment } from '../src/rsi/experiment.js';
 import { judgeLab } from '../src/rsi/lab.js';
 import { distill, loadRules, record, setRule } from '../src/rsi/learn.js';
 import { acquireLock, recoverRunning, runOne, runOnce } from '../src/rsi/loop.js';
@@ -575,6 +576,20 @@ test('登記 agent：沒考題只提案，也只能改自己的檔案', async ()
   s.think({ proposals: [proposal('GOOD', { agent: 'reviewer' })] });
   assert.match((await run(s)).experiments[0].reason, /超出這個 agent/); s.clean();
   assert.throws(() => sandbox({ agents: [{ name: 'x', mayChange: ['a'], evals: ['nope'] }] }).load(), /不存在的評測/);
+});
+
+test('本機分支落後時，改讀遠端的最新版，不動你的分支', async () => {
+  const s = sandbox(); const bare = path.join(s.root, 'remote.git'); const other = path.join(s.root, 'other');
+  const at = (r, b) => execFileSync('git', ['-C', r, 'rev-parse', b], { encoding: 'utf8' }).trim();
+  assert.equal(await freshBase(s.load()), 'main', '沒有遠端就照舊');
+  g(s.root, 'clone', '-q', '--bare', s.repo, bare); g(s.repo, 'remote', 'add', 'origin', bare); g(s.root, 'clone', '-q', bare, other);
+  g(other, 'config', 'user.name', 't'); g(other, 'config', 'user.email', 't@t'); add(other, { 'new.md': 'x' }); g(other, 'push', '-q', 'origin', 'main');
+  const before = at(s.repo, 'main');
+  assert.equal(await freshBase(s.load()), 'origin/main'); assert.equal(at(s.repo, 'origin/main'), at(other, 'main'));
+  assert.equal(at(s.repo, 'main'), before, '你的分支沒被動到');
+  assert.equal(await freshBase(s.load()), 'origin/main', '再跑一次結果一樣');
+  add(s.repo, { 'mine.md': 'x' }); assert.equal(await freshBase(s.load()), 'main', '本機有自己的 commit 就讀本機');
+  s.clean();
 });
 
 describe('rsi', { concurrency: 6 }, () => { for (const [name, fn] of cases) it(name, fn); });
