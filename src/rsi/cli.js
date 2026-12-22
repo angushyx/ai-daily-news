@@ -123,7 +123,7 @@ const commands = {
     const url = `http://127.0.0.1:${cfg.ui.port}/`;
     for (let i = 0; i < 40; i++) {
       const up = await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
-      if (up) { console.log(`✓ 審核頁：${url}`); await exec(['/usr/bin/open', url], { timeoutMs: 10000 }); return; }
+      if (up) { console.log(`✓ 審核頁：${url}\n\n裝好了。接下來在瀏覽器的審核頁按「現在跑一輪」，就會讀程式碼並提出第一批提案。不按也可以，它每天會自己跑。`); await exec(['/usr/bin/open', url], { timeoutMs: 10000 }); return; }
       await new Promise((r) => setTimeout(r, 500));
     }
     throw new Error(`審核頁沒有起來。如果 macOS 跳出「想要取用桌面檔案夾」，按允許，再跑一次。紀錄在 ${path.join(cfg.home, 'ui.err')}`);
