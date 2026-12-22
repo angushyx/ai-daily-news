@@ -1,0 +1,37 @@
+{
+  "mode": "propose",
+  "projectPath": "~/path/to/your-project",
+  "baseBranch": "main",
+  "claude": { "bin": "claude", "proposeModel": "opus", "codeModel": "opus", "maxBudgetUsd": 5, "timeoutMinutes": 30 },
+  "protectedPaths": ["evals/**", "deploy/**"],
+  "limits": { "experimentsPerRun": 1, "experimentsPerWeek": 5, "maxOpenReviews": 3, "maxFiles": 15, "maxDiffLines": 400 },
+  "eval": {
+    "sandbox": "macos",
+    "allowLocalPorts": [],
+    "link": ["node_modules"],
+    "repeats": 3,
+    "confirm": true,
+    "evals": []
+  },
+  "hardware": {
+    "prod-gpu": { "about": "正式環境的 GPU", "vramGb": 32, "unsupportedFormats": [], "lockedEngines": {} },
+    "lab-gpu": { "about": "實驗用的 GPU", "vramGb": 32 },
+    "cloud": { "about": "雲端 API" }
+  },
+  "watch": [
+    { "package": "litellm", "repo": "BerriAI/litellm", "pypi": true, "version": "" }
+  ],
+  "lab": {
+    "enabled": false,
+    "path": "~/path/to/your-lab",
+    "healthCmd": ["bash", "scripts/rsi-health.sh"],
+    "runCmd": ["bash", "scripts/rsi-bench.sh"],
+    "baselineModel": "",
+    "productionHardware": "prod-gpu",
+    "allowedOrgs": ["Qwen", "nvidia", "RedHatAI", "BAAI"],
+    "passEnv": [],
+    "timeoutMinutes": 180,
+    "rules": { "maxQualityDrop": 0.01, "minQualityGain": 0.03, "minSpeedGain": 0.15, "maxVramGb": 30, "minSamples": 30 }
+  },
+  "notify": "macos"
+}

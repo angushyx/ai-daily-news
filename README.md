@@ -55,6 +55,27 @@ npm run daily       # 日報
 npm run weekly      # 週報
 ```
 
+## 改進迴圈（RSI）
+
+`src/rsi/` 把新消息變成對另一個專案的小實驗：看新消息 → 提案 → 在獨立 worktree 改 → 用你設定的評測比較 → 過了才留本機分支給你審 → 記下結果影響下一輪。
+
+- 它改的是程式、prompt 和規則，不是模型本身。
+- 預設只提案，不改程式。永遠不會自己 merge、push 或部署。
+- 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。
+- 不需要 `npm ci`，只用 Node 內建模組。
+
+```bash
+npm run rsi -- init --project ~/path/to/your-project
+npm run rsi -- doctor
+npm run rsi -- run
+npm run rsi -- help
+npm run test:rsi
+```
+
+`doctor` 檢查 Claude、沙箱和來源，`run` 跑一輪，`test:rsi` 用假專案和假 Claude 測整套流程。
+
+來源清單在 `config/rsi-sources.json`，設定範例在 `config/rsi.config.example.json`，實驗機的 benchmark 範本在 `examples/lab/rsi-bench.mjs`。
+
 ---
 
 # 🔁 Handover SOP（給未來的我 / Claude Code）

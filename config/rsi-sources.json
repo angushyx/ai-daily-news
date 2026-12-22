@@ -1,0 +1,41 @@
+{
+  "_說明": "tier 1 = 第一手而且能直接改變系統（官方公告、release、規格）；2 = 第一手研究或原廠工程文；3 = 評論、轉述。提案至少要有一個 tier 1 或 2 的證據才會排進實驗。",
+  "tierWeight": { "1": 1.0, "2": 0.8, "3": 0.35 },
+  "sources": [
+    { "id": "sec-litellm", "name": "LiteLLM 安全公告", "area": "security", "tier": 1, "type": "github-advisories", "repo": "BerriAI/litellm" },
+    { "id": "sec-vllm", "name": "vLLM 安全公告", "area": "security", "tier": 1, "type": "github-advisories", "repo": "vllm-project/vllm" },
+    { "id": "sec-qdrant", "name": "Qdrant 安全公告", "area": "security", "tier": 1, "type": "github-advisories", "repo": "qdrant/qdrant" },
+    { "id": "sec-mcp-py", "name": "MCP Python SDK 安全公告", "area": "security", "tier": 1, "type": "github-advisories", "repo": "modelcontextprotocol/python-sdk" },
+    { "id": "arxiv-injection", "name": "arXiv：prompt injection 與 agent 安全", "area": "security", "tier": 2, "type": "arxiv", "query": "cat:cs.CR AND abs:\"prompt injection\" AND abs:agent", "max": 8 },
+
+    { "id": "rel-litellm", "name": "LiteLLM 版本", "area": "routing", "tier": 1, "type": "rss", "url": "https://pypi.org/rss/project/litellm/releases.xml", "match": "^\\d+(\\.\\d+)+$", "max": 3 },
+    { "id": "rel-vllm", "name": "vLLM 版本", "area": "serving", "tier": 1, "type": "rss", "url": "https://pypi.org/rss/project/vllm/releases.xml", "match": "^\\d+(\\.\\d+)+(\\.post\\d+)?$", "max": 3 },
+    { "id": "blog-vllm", "name": "vLLM 官方 blog", "area": "serving", "tier": 1, "type": "rss", "url": "https://vllm.ai/blog/rss.xml" },
+
+    { "id": "blog-mcp", "name": "MCP 官方 blog（含規格）", "area": "agents-mcp", "tier": 1, "type": "rss", "url": "https://blog.modelcontextprotocol.io/index.xml" },
+    { "id": "rel-claude-code", "name": "Claude Code release", "area": "agents-mcp", "tier": 1, "type": "rss", "url": "https://github.com/anthropics/claude-code/releases.atom", "max": 5 },
+    { "id": "news-anthropic", "name": "Anthropic 公告", "area": "agents-mcp", "tier": 1, "type": "anthropic", "url": "https://www.anthropic.com/news" },
+    { "id": "eng-anthropic", "name": "Anthropic engineering", "area": "agents-mcp", "tier": 1, "type": "anthropic", "url": "https://www.anthropic.com/engineering", "max": 4 },
+    { "id": "news-openai", "name": "OpenAI 公告", "area": "agents-mcp", "tier": 2, "type": "rss", "url": "https://openai.com/news/rss.xml", "max": 8 },
+    { "id": "arxiv-selfimprove", "name": "arXiv：自我改進的 agent harness", "area": "agents-mcp", "tier": 2, "type": "arxiv", "query": "abs:\"self-improving\" AND abs:agent AND abs:harness", "max": 8 },
+
+    { "id": "arxiv-judge", "name": "arXiv：LLM-as-a-Judge", "area": "evaluation", "tier": 2, "type": "arxiv", "query": "abs:\"LLM-as-a-judge\" AND abs:bias", "max": 8 },
+    { "id": "arxiv-codereview", "name": "arXiv：LLM code review", "area": "code-review", "tier": 2, "type": "arxiv", "query": "cat:cs.SE AND abs:\"code review\" AND abs:LLM", "max": 8 },
+
+    { "id": "blog-qdrant", "name": "Qdrant 官方 blog", "area": "rag", "tier": 1, "type": "rss", "url": "https://qdrant.tech/blog/index.xml" },
+    { "id": "arxiv-rag", "name": "arXiv：RAG 與 reranking", "area": "rag", "tier": 2, "type": "arxiv", "query": "cat:cs.IR AND abs:\"retrieval-augmented\" AND abs:rerank", "max": 8 },
+
+    { "id": "log-langfuse", "name": "Langfuse changelog", "area": "observability", "tier": 2, "type": "rss", "url": "https://langfuse.com/changelog/rss.xml", "max": 5 },
+
+    { "id": "hf-qwen", "name": "Qwen 官方權重", "area": "local", "tier": 1, "type": "hf-models", "author": "Qwen", "max": 6 },
+    { "id": "hf-nvidia", "name": "NVIDIA 官方量化權重", "area": "local", "tier": 1, "type": "hf-models", "author": "nvidia", "match": "FP4|FP8", "max": 6 },
+    { "id": "hf-redhat", "name": "Red Hat AI 量化與 speculator", "area": "local", "tier": 1, "type": "hf-models", "author": "RedHatAI", "max": 6 },
+    { "id": "hf-baai", "name": "BAAI embedding 與 reranker", "area": "local", "tier": 1, "type": "hf-models", "author": "BAAI", "max": 4 },
+    { "id": "rel-sglang", "name": "SGLang 版本", "area": "local", "tier": 1, "type": "rss", "url": "https://pypi.org/rss/project/sglang/releases.xml", "match": "^\\d+(\\.\\d+)+(\\.post\\d+)?$", "max": 3 },
+    { "id": "rel-llamacpp", "name": "llama.cpp release", "area": "local", "tier": 1, "type": "rss", "url": "https://github.com/ggml-org/llama.cpp/releases.atom", "max": 2 },
+    { "id": "blog-hf", "name": "Hugging Face blog", "area": "local", "tier": 2, "type": "rss", "url": "https://huggingface.co/blog/feed.xml", "max": 6 },
+
+    { "id": "simonw", "name": "Simon Willison", "area": "agents-mcp", "tier": 3, "type": "rss", "url": "https://simonwillison.net/atom/everything/", "max": 6 },
+    { "id": "latent", "name": "Latent Space", "area": "agents-mcp", "tier": 3, "type": "rss", "url": "https://www.latent.space/feed", "max": 3 }
+  ]
+}

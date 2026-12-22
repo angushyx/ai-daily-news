@@ -13,7 +13,9 @@
     "weekly": "node src/index.js --mode=weekly",
     "research-weekly": "node src/index.js --mode=research-weekly",
     "daemon": "node src/daemon.js",
-    "test:sources": "node src/index.js --dry-run"
+    "test:sources": "node src/index.js --dry-run",
+    "rsi": "node src/rsi/cli.js",
+    "test:rsi": "node --test test/rsi.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.1",

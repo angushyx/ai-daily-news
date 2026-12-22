@@ -6,3 +6,6 @@ reports/
 *.log
 .DS_Store
 
+
+# 改進迴圈的狀態目錄（正常會在家目錄，這裡只是防呆）
+.ai-forge-rsi/
