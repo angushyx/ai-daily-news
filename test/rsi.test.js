@@ -8,6 +8,7 @@ import { compareRuns, loadRuns, useExam } from '../src/rsi/compare.js';
 import { loadConfig, validate } from '../src/rsi/config.js';
 import { autoConfigure, detectFloating, detectTests } from '../src/rsi/detect.js';
 import { compareMetric, explainTests, noWorse, readScore, readTests } from '../src/rsi/evaluate.js';
+import { depsFor, installDeps } from '../src/rsi/deps.js';
 import { checkEvals, runExperiment } from '../src/rsi/experiment.js';
 import { freshBase } from '../src/rsi/git.js';
 import { judgeLab } from '../src/rsi/lab.js';
@@ -535,7 +536,9 @@ const workspace = (s) => {
     'package.json': '{"name":"root","private":true,"workspaces":["api","packages/*"]}', '.gitignore': 'node_modules\ndist\n',
     'packages/kit/package.json': '{"name":"@x/kit","version":"1.0.0","type":"module","exports":"./dist/index.js","scripts":{"build":"mkdir -p dist && cp src/index.js dist/index.js","postinstall":"touch /tmp/rsi-should-not-run"}}',
     'packages/kit/src/index.js': 'export const two = 2;\n',
-    'api/package.json': '{"name":"api","version":"1.0.0","type":"module","dependencies":{"@x/kit":"*"},"scripts":{"test":"node --test a.test.js"}}',
+    // api 沒宣告 kit，自己還有一份 lock。真的專案會這樣：該用的是最上層那份
+    'api/package.json': '{"name":"api","version":"1.0.0","type":"module","scripts":{"test":"node --test a.test.js"}}',
+    'api/package-lock.json': '{"name":"api","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"api","version":"1.0.0"}}}',
     'api/a.test.js': "import test from 'node:test';\nimport net from 'node:net';\nimport assert from 'node:assert';\nimport { two } from '@x/kit';\nfor (let i = 0; i < 5; i++) test('kit ' + i, () => assert.equal(two, 2));\ntest('要連外面', async () => { throw new Error('ECONNREFUSED'); });\n",
   });
   execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--offline'], { cwd: s.repo, stdio: 'ignore' });
@@ -565,6 +568,23 @@ test('測試環境：自己裝套件、先 build 內部套件，不動你的資�
   const dep = await go('dep', '{"name":"api","version":"1.0.1","type":"module","dependencies":{"@x/kit":"*"},"scripts":{"test":"true"}}', 'api/package.json');
   assert.equal(dep.proof, 'none'); assert.match(dep.reason, /動到套件清單/);
   assert.deepEqual(fs.readdirSync(path.join(s.home, 't')), []); s.clean();
+});
+test('裝套件：版本衝突照 lock 裝，lock 不齊才補，都不行就講清楚', async () => {
+  const s = sandbox(); workspace(s); const bin = path.join(s.root, 'fakebin'); const calls = path.join(s.root, 'calls'); fs.mkdirSync(bin);
+  const go = async (script) => {
+    fs.rmSync(calls, { force: true }); fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\necho "$*" >> ${calls}\n${script}\n`, { mode: 0o755 });
+    const [d] = await depsFor(s.load(), ['api']); assert.equal(d.root, '.', '用最上層那份'); d.ready = false;
+    let err = null; try { await installDeps(s.load(), d, { bin: path.join(bin, 'npm') }); } catch (e) { err = e; }
+    return { err, ran: fs.readFileSync(calls, 'utf8').trim().split('\n').map((l) => l.replace(/ --ignore-scripts.*/, '')), all: fs.readFileSync(calls, 'utf8') };
+  };
+  try {
+    const legacy = 'case "$*" in *legacy*) ;; *) echo "npm error code ERESOLVE" >&2; exit 1;; esac';
+    let r = await go(legacy); assert.equal(r.err, null); assert.deepEqual(r.ran, ['ci', 'ci --legacy-peer-deps']);
+    r = await go(`${legacy}\ncase "$*" in ci*) echo "npm error code EUSAGE" >&2; exit 1;; esac`); assert.equal(r.err, null); assert.deepEqual(r.ran, ['ci', 'ci --legacy-peer-deps', 'install --legacy-peer-deps']);
+    r = await go('echo "npm error code ERESOLVE" >&2; exit 1'); assert.match(r.err.message, /版本互相衝突/); assert.match(r.err.raw, /ERESOLVE/);
+    r = await go('echo "npm error code E401" >&2; exit 1'); assert.match(r.err.message, /要登入/); assert.equal(r.ran.length, 1, '不是版本問題就不重試');
+    assert.ok(r.all.split('\n').filter(Boolean).every((l) => l.includes('--ignore-scripts')));
+  } finally { s.clean(); }
 });
 test('讀測試結果：TAP、spec、pytest，跟基準比', () => {
   const r = (out, code = 1) => ({ out, err: '', code });
