@@ -36,7 +36,9 @@ export const noWorse = (b, c) => c.passed !== null && c.passed >= b.passed && [.
 // 測試跑不起來時，用一句白話說缺什麼
 export function explainTests(r, t) {
   const s = `${r.err}\n${r.out}`;
+  if (/listen EPERM/.test(s)) return '測試要在本機開 port，沙箱沒有放行';
   if (r.reason === 'timeout') return '跑太久，超過時間上限';
+  if (r.reason === 'idle') return '卡住了，好幾分鐘沒有任何輸出';
   let m = s.match(/([\w./@-]+): (?:command )?not found/);
   if (r.code === 127 || m) return `找不到測試工具${m ? ` ${m[1]}` : ''}，套件沒裝齊`;
   if (t.passed !== null && t.failed.size) return `過了 ${t.passed} 個，${t.failed.size} 個沒過`;

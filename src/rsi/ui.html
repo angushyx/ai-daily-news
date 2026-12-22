@@ -59,7 +59,7 @@ const testNote=()=>S.testNote?h('div',{class:S.testNote.ok?'card pre':'note'},S.
 function setup(){if(S.evals.some(e=>e.type==='gate'))return S.testNote?h('section',{},h('h2',{},'測試'),testNote()):null;if(S.running)return null;
  if(S.tests&&!picked){picked=true;S.tests.forEach((t,i)=>picks.add(i))}
  const need=S.deps&&S.deps.length,n=need?S.deps.reduce((a,d)=>a+d.count,0):0,others=need?[...new Set(S.deps.flatMap(d=>d.others))]:[];
- return h('section',{},h('h2',{},'設定一次就好'),h('div',{class:'card'},h('h3',{},`用 ${S.project} 現有的測試把關`),h('p',{},'選好之後，每個改動都要先通過測試才會給你看。測試在沒有網路的沙箱裡跑。沒設定也能先看提案，只是執行時不會跑測試。'),testNote(),
+ return h('section',{},h('h2',{},'設定一次就好'),h('div',{class:'card'},h('h3',{},`用 ${S.project} 現有的測試把關`),h('p',{},'選好之後，每個改動都要先通過測試才會給你看。測試在沙箱裡跑，連不到外面的網路。沒設定也能先看提案，只是執行時不會跑測試。'),testNote(),
   S.tests&&S.tests.length?[S.tests.map((t,i)=>{const c=h('input',{type:'checkbox',checked:picks.has(i)});c.addEventListener('change',()=>c.checked?picks.add(i):picks.delete(i));return h('label',{},c,t)}),
    need?h('p',{class:'mute'},`要先下載 ${n} 個測試用的套件，照專案的 package-lock.json，裡面缺的才照 package.json 補。它們只放在 ~/.ai-forge-rsi，不會動你的 ${S.project} 資料夾，也不會執行套件的安裝程式。清單以後有變，會照同樣方式更新。${others.length?`有些套件不在 npm 官方，來自 ${others.join('、')}。`:''}`):null,
    h('div',{class:'row'},B(need?'下載套件並試跑':'試跑並採用',()=>act('useTests',{picks:[...picks],install:!!need}),'go'))]:h('div',{class:'row'},B('找現有的測試',()=>{picked=false;picks.clear();act('findTests')},'go'))))}

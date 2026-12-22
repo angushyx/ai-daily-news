@@ -169,7 +169,7 @@ export async function checkEvals(cfg, { log = () => {} } = {}) {
         log(`試跑 ${e.name}`);
         let some = null;
         for (let i = 0; i < n * (e.type === 'gate' ? 1 : 2) && !err; i++) {
-          const r = await runSandboxed(cfg, e.cmd, { cwd: dir, tmp, extraEnv: { RSI_EVAL: e.name }, dir: e.dir });
+          const r = await runSandboxed(cfg, e.cmd, { cwd: dir, tmp, extraEnv: { RSI_EVAL: e.name }, dir: e.dir, idleMs: e.type === 'gate' ? cfg.eval.idleMinutes * 60000 : undefined });
           if (e.type === 'gate' && (r.code !== 0 || r.reason)) {
             const t = readTests(r, dir);
             // 大多數都過，就採用，之後只看有沒有新的失敗

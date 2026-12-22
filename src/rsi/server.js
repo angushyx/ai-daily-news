@@ -6,16 +6,16 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, patchConfig } from './config.js';
+import { loadConfig } from './config.js';
 import { depsFor } from './deps.js';
-import { detectTests, linksFor } from './detect.js';
-import { checkEvals } from './experiment.js';
+import { detectTests } from './detect.js';
 import { freshBase, git } from './git.js';
 import { loadRules, record, setRule } from './learn.js';
 import { acquireLock, isLocked, proofLevel, recoverRunning } from './loop.js';
 import { loadBacklog, updateProposal } from './propose.js';
 import { groupAlerts } from './report.js';
 import { loadMap } from './research.js';
+import { setupTests } from './setup.js';
 import { now, readJson, StopError, writeJson } from './util.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -125,25 +125,10 @@ export function createServer(home, { spawnJob } = {}) {
       const chosen = [...new Set(picks)].map((i) => tests[i]);
       if (deps.length && install !== true) throw new Error('要先同意下載套件');
       job(cfg, async (say) => {
-        cfg.baseBranch = await freshBase(cfg);
-        const evals = chosen.map(({ name, cmd, dir }) => ({ name, type: 'gate', cmd, dir }));
-        const npm = (await depsFor(cfg, chosen.map((t) => t.dir))).length > 0;
-        const links = [...cfg.eval.link, ...linksFor(cfg, chosen.map((t) => t.dir))].filter((l) => !npm || path.basename(l) !== 'node_modules');
-        const trial = { ...cfg, eval: { ...cfg.eval, evals, installDeps: npm, link: [...new Set(links)] } };
-        const rows = await checkEvals(trial, { log: say });
+        const r = await setupTests(cfg, chosen, { log: say });
         deps = [];
-        const row = (e) => rows.find((r) => r.name === e.name);
-        const good = evals.filter((e) => row(e)?.ok).map((e) => (row(e).tolerate ? { ...e, tolerate: true } : e));
-        if (good.length) {
-          patchConfig(home, (raw) => {
-            raw.eval ||= {};
-            raw.eval.evals = [...(raw.eval.evals || []).filter((e) => !good.some((g) => g.name === e.name)), ...good];
-            raw.eval.link = trial.eval.link; raw.eval.installDeps = npm;
-          });
-          tests = null;
-        }
-        const text = rows.map((r) => (!r.ok ? `${r.name}：還不能用，${r.text}。` : r.tolerate ? `${r.name}：設好了。${r.text}，那幾個在沙箱裡本來就過不了，之後只看有沒有新的失敗。` : `${r.name}：設好了，全部通過。`)).join('\n');
-        testNote = { text, ok: rows.every((r) => r.ok), raw: rows.filter((r) => r.raw).map((r) => `# ${r.name}\n${r.failed?.length ? `沒過的：\n${r.failed.slice(0, 40).join('\n')}\n\n` : ''}${r.raw}`).join('\n\n').slice(0, 12000) || undefined };
+        if (r.good) tests = null;
+        testNote = { text: r.text, ok: r.ok, raw: r.raw };
       });
       return '開始試跑，可以離開這頁';
     },

@@ -27,7 +27,7 @@ export class StopError extends Error {}
 
 // 執行指令。永遠用 argv 陣列，不經過 shell，避免新聞或模型輸出變成 shell 指令。
 // stopFile 出現或逾時就把整個 process group 砍掉。
-export function exec(argv, { cwd, env, input, timeoutMs = 600000, stopFile, maxBytes = 4e6 } = {}) {
+export function exec(argv, { cwd, env, input, timeoutMs = 600000, idleMs, stopFile, maxBytes = 4e6 } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     let out = '';
@@ -43,14 +43,18 @@ export function exec(argv, { cwd, env, input, timeoutMs = 600000, stopFile, maxB
       setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 已結束 */ } }, 3000).unref();
     };
     const timer = setTimeout(() => kill('timeout'), timeoutMs);
+    // 卡住的程式不會自己結束：太久沒有任何輸出就停，不用等到時間上限
+    let quiet = Date.now();
+    const idle = idleMs ? setInterval(() => { if (Date.now() - quiet > idleMs) kill('idle'); }, Math.min(5000, idleMs)) : null;
     const poll = stopFile
       ? setInterval(() => { if (fs.existsSync(stopFile)) kill('stopped'); }, 500)
       : null;
-    child.stdout.on('data', (c) => { if (out.length < maxBytes) out += c; });
-    child.stderr.on('data', (c) => { if (err.length < maxBytes) err += c; });
+    child.stdout.on('data', (c) => { quiet = Date.now(); if (out.length < maxBytes) out += c; });
+    child.stderr.on('data', (c) => { quiet = Date.now(); if (err.length < maxBytes) err += c; });
     const done = (code, spawnError) => {
       clearTimeout(timer);
       if (poll) clearInterval(poll);
+      if (idle) clearInterval(idle);
       // 指令自己結束後，背景留下的子行程也一起清掉
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 沒有殘留 */ }
       resolve({ code, out, err: spawnError ? spawnError.message : err, reason, ms: Date.now() - started });

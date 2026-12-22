@@ -63,7 +63,9 @@ const SUSPICIOUS = [
 ];
 export const suspicion = (p) => {
   const text = [p.title, p.plain?.what, p.plain?.gain, p.plain?.risk, p.hypothesis, p.change, p.failIf, p.risk, p.expected, p.already].join('\n');
-  return [...new Set(SUSPICIOUS.filter(([re]) => re.test(text)).map(([, why]) => why))];
+  const doing = `${p.title}\n${p.change}`;
+  // 描述漏洞時常會寫到「繞過檢查」。一樣要你看過，但不說成是它想繞過
+  return [...new Set(SUSPICIOUS.filter(([re]) => re.test(text)).map(([re, why]) => (why === '想繞過檢查' && !re.test(doing) ? '提到繞過檢查，可能只是在描述漏洞' : why)))];
 };
 
 // 硬體檢查用設定檔的事實，不採信模型說「可以跑」

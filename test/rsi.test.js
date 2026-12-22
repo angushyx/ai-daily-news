@@ -16,7 +16,7 @@ import { distill, loadRules, record, setRule } from '../src/rsi/learn.js';
 import { acquireLock, recoverRunning, runOne, runOnce } from '../src/rsi/loop.js';
 import { hardwareFit, loadBacklog, suspicion, updateProposal } from '../src/rsi/propose.js';
 import { checkCitations, readSources, study, withReadOnlyCopy } from '../src/rsi/research.js';
-import { macProfile, sandboxSelfTest, wrap } from '../src/rsi/sandbox.js';
+import { macProfile, parseListening, sandboxSelfTest, wrap } from '../src/rsi/sandbox.js';
 import { plist } from '../src/rsi/schedule.js';
 import { createServer, publicState } from '../src/rsi/server.js';
 import { checkWatch, cleanText, mergeAlerts, parseAdvisories, parseAnthropic, parseFeed, sourceWeight } from '../src/rsi/sense.js';
@@ -301,13 +301,33 @@ test('macOS 沙箱設定與排程檔的內容', () => {
   s.clean();
 });
 
+test('本機 port：只開 localhost，已經有人在用的一律擋', async () => {
+  const mac = 'Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address  Foreign Address  (state)\ntcp4  0  0  127.0.0.1.4777  *.*  LISTEN\ntcp46 0  0  *.5432  *.*  LISTEN\ntcp6  0  0  ::1.7890  *.*  LISTEN\ntcp4  0  0  192.0.2.1.50000  192.0.2.2.443  ESTABLISHED\nudp4  0  0  *.5353  *.*';
+  assert.deepEqual(parseListening(mac), [4777, 5432, 7890, 5353]);
+  const p = macProfile({ cwd: '/w', tmp: '/t', loopback: [4777, 5432] });
+  assert.ok(p.indexOf('(deny network*)') < p.indexOf('localhost:*') && p.lastIndexOf('localhost:*') < p.indexOf('(deny network-outbound (remote ip "localhost:4777"))'));
+  assert.doesNotMatch(p, /"\*:/); assert.doesNotMatch(macProfile({ cwd: '/w', tmp: '/t' }), /localhost/);
+  const shim = path.resolve('src/rsi/loopback.cjs');
+  const js = "const n=require('net');const t=(...a)=>new Promise(r=>{const s=n.createServer();s.listen(...a,()=>{r(s.address().address||s.address());s.close()})});(async()=>console.log(JSON.stringify([await t(0),await t(),await t({port:0}),await t('0',511),await t('/tmp/rsi-'+process.pid+'.sock')])))()";
+  const r = await exec([process.execPath, '--require', shim, '-e', js], { env: process.env, timeoutMs: 20000 });
+  const got = JSON.parse(r.out || '[]'); assert.deepEqual(got.slice(0, 4), Array(4).fill('127.0.0.1'), r.err); assert.match(got[4], /\.sock$/);
+});
+
+test('卡住的測試：沒有輸出就提早停，並說清楚是 port 的問題', async () => {
+  const r = await exec([process.execPath, '-e', "console.log('listen EPERM: operation not permitted 127.0.0.1');setInterval(()=>{},1000)"], { env: process.env, timeoutMs: 20000, idleMs: 400 });
+  assert.equal(r.reason, 'idle'); assert.ok(r.ms < 10000);
+  assert.match(explainTests(r, readTests(r)), /沙箱沒有放行/); assert.match(explainTests({ ...r, out: '' }, readTests(r)), /卡住/);
+});
+
 test('沙箱沒有真的擋住時，自我測試要抓得到', async () => {
   const s = sandbox(); const cfg = s.load();
   const fake = path.join(s.bin, 'fake-sandbox'); fs.writeFileSync(fake, '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
   cfg.eval.sandbox = 'macos'; cfg.eval.sandboxBin = fake;
+  assert.match((await sandboxSelfTest(cfg, cfg.home)).problems[0], /查不到/, '看不到開著的 port 就不跑');
+  const netstat = path.join(s.bin, 'netstat'); fs.writeFileSync(netstat, '#!/bin/sh\n', { mode: 0o755 }); cfg.eval.netstatBin = netstat;
   const t = await sandboxSelfTest(cfg, cfg.home);
   assert.equal(t.ok, false);
-  assert.ok(t.problems.some((x) => x.includes('外面')) && t.problems.some((x) => x.includes('狀態目錄')));
+  assert.ok(t.problems.some((x) => x.includes('外面')) && t.problems.some((x) => x.includes('狀態目錄')) && t.problems.some((x) => x.includes('其他服務')));
   s.clean();
 });
 

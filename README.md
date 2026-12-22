@@ -79,7 +79,7 @@ npm run rsi -- help
 - **手機：** 用 Tailscale。跑 `npm run rsi -- phone <你的Mac>.ts.net`，再跑 `tailscale serve --bg 4777`。
 - **讀哪個版本：** 每輪先 `git fetch`。本機分支落後時改讀遠端的最新版，不會動你的分支。
 - **資料：** 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。讀程式碼時，內容會經過你登入的 Claude Code。
-- **測試：** 在審核頁按「找現有的測試」。它照專案的 `package-lock.json` 另外裝一份套件在 `~/.ai-forge-rsi/deps`，不執行套件的 script，也不動你的 checkout。測試在沒有網路的沙箱裡跑，原本就過不了的會略過，只看有沒有新的失敗。
+- **測試：** 在審核頁按「找現有的測試」。它照專案的 `package-lock.json` 另外裝一份套件在 `~/.ai-forge-rsi/deps`，不執行套件的 script，也不動你的 checkout。測試在沙箱裡跑，連不到外面的網路，也連不到這台電腦上其他開著的服務，只能連自己開的 localhost port，原本就過不了的會略過，只看有沒有新的失敗。
 - **機密檔：** `.env`、金鑰、secret 這類檔名會先拿掉才給模型讀。其他要排除的路徑加到 `research.exclude`。
 - **用量：** 通讀一次最多 15 美元（`research.maxBudgetUsd`），其他每次呼叫最多 5 美元（`claude.maxBudgetUsd`）。
 

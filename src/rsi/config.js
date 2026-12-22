@@ -25,7 +25,7 @@ const DEFAULTS = {
   research: { enabled: true, fullEveryDays: 7, exclude: [], maxBudgetUsd: 15, timeoutMinutes: 45 },
   protectedPaths: [],
   limits: { experimentsPerRun: 1, experimentsPerWeek: 5, maxOpenReviews: 3, maxFiles: 15, maxDiffLines: 400 },
-  eval: { sandbox: 'macos', allowLocalPorts: [], link: [], installDeps: false, passEnv: [], timeoutMinutes: 15, repeats: 3, confirm: true, evals: [] },
+  eval: { sandbox: 'macos', loopback: true, allowLocalPorts: [], link: [], installDeps: false, passEnv: [], timeoutMinutes: 15, idleMinutes: 5, repeats: 3, confirm: true, evals: [] },
   hardware: {},
   watch: [],
   agents: [], // 每個 agent 一筆：{ name, about, mayChange: [路徑], evals: [評測名稱] }

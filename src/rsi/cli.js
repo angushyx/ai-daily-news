@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { baseEnv, REQUIRED_FLAGS } from './claude.js';
 import { compareRuns, loadRuns, useExam } from './compare.js';
-import { autoConfigure } from './detect.js';
+import { depsFor } from './deps.js';
+import { autoConfigure, detectTests } from './detect.js';
 import { experimentBlockers, loadConfig, patchConfig, REPO_ROOT, rsiHome } from './config.js';
 import { checkEvals } from './experiment.js';
 import { freshBase, git } from './git.js';
@@ -18,6 +19,7 @@ import { sandboxSelfTest } from './sandbox.js';
 import { install, uninstall } from './schedule.js';
 import { sense, sourceWeight } from './sense.js';
 import { serve } from './server.js';
+import { setupTests } from './setup.js';
 import { exec, readJson, writeJson } from './util.js';
 
 const [cmd = 'help', ...args] = process.argv.slice(2);
@@ -29,6 +31,7 @@ const HELP = `用法：npm run rsi -- <指令>
   auto off                              全部關掉
   open                                  打開審核頁
   watch <套件>[@哪台]=<版本> ...        記下正在用的版本，拿來比對漏洞
+  tests [--install]                     用專案現有的測試把關，--install 允許下載套件
   phone <你的Mac>.ts.net                允許手機經 Tailscale 打開審核頁
 
 設定
@@ -156,6 +159,22 @@ const commands = {
     const host = String(args[0] || '').toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '');
     patchConfig(cfg.home, (raw) => { raw.ui = { ...raw.ui, allowedHosts: [host] }; });
     console.log(`允許 ${host} 了。接著跑：tailscale serve --bg ${cfg.ui.port}`);
+  },
+  // 跟審核頁的「找現有的測試」「下載套件並試跑」一樣
+  async tests(cfg) {
+    const release = acquireLock(cfg.home);
+    if (!release) throw new Error('有其他工作在跑，等它結束再試');
+    try {
+      cfg.baseBranch = await freshBase(cfg);
+      const found = await detectTests(cfg);
+      if (!found.length) { console.log('沒找到現成的測試指令'); return; }
+      console.log(`找到 ${found.map((t) => t.name).join('、')}`);
+      const need = (await depsFor(cfg, found.map((t) => t.dir))).filter((d) => !d.ready);
+      if (need.length && !args.includes('--install')) { console.log(`要先下載 ${need.reduce((n, d) => n + d.count, 0)} 個套件到 ${path.join(cfg.home, 'deps')}。同意的話加 --install 再跑一次`); process.exitCode = 1; return; }
+      const r = await setupTests(cfg, found, { log: console.log });
+      console.log(`\n${r.text}${r.raw ? `\n\n${r.raw}` : ''}`);
+      process.exitCode = r.ok ? 0 : 1;
+    } finally { release(); }
   },
   async study(cfg) {
     const release = acquireLock(cfg.home);
