@@ -2,10 +2,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { experimentBlockers } from './config.js';
+import { detectFloating } from './detect.js';
 import { git, runExperiment } from './experiment.js';
-import { labOnline, runLab } from './lab.js';
+import { runLab } from './lab.js';
 import { distill, loadRules, record } from './learn.js';
 import { loadBacklog, propose, updateProposal } from './propose.js';
+import { study } from './research.js';
 import { writeReport } from './report.js';
 import { sandboxSelfTest } from './sandbox.js';
 import { checkWatch, markSeen, mergeAlerts, pypiAlerts, sense } from './sense.js';
@@ -38,6 +40,13 @@ function flagNew(cfg, alerts) {
   return out;
 }
 
+export function isLocked(home) {
+  const file = path.join(home, 'run.lock');
+  if (!fs.existsSync(file)) return false;
+  const pid = Number(fs.readFileSync(file, 'utf8'));
+  return !!pid && alive(pid);
+}
+
 const checkStop = (cfg) => { if (fs.existsSync(cfg.stopFile)) throw new StopError('收到停止指令'); };
 const weekAgo = () => Date.now() - 7 * 864e5;
 export const experimentsThisWeek = (cfg) => readJsonl(path.join(cfg.home, 'runs.jsonl')).filter((r) => r.type === 'experiment' && Date.parse(r.at) > weekAgo()).length;
@@ -52,10 +61,17 @@ export async function syncMerged(cfg) {
   return merged;
 }
 
-export async function runOnce(cfg, { deps = {}, log = console.log } = {}) {
+// 把目前在做什麼寫下來，審核頁才看得到進度
+const withPhase = (cfg, log) => (m) => { writeJson(path.join(cfg.home, 'progress.json'), { at: now(), text: String(m).slice(0, 200) }); log(m); };
+
+export async function runOnce(cfg, { deps = {}, log: rawLog = console.log } = {}) {
+  const log = withPhase(cfg, rawLog);
   if (fs.existsSync(cfg.stopFile)) { log('已停用。要恢復請跑：npm run rsi -- resume'); return { skipped: 'stopped' }; }
   const release = acquireLock(cfg.home);
   if (!release) { log('上一輪還在跑，這次跳過'); return { skipped: 'locked' }; }
+  const last = { startedAt: now(), finishedAt: null, ok: false };
+  const saveLast = (o) => writeJson(path.join(cfg.home, 'last-run.json'), Object.assign(last, o));
+  saveLast({});
   const notes = []; const experiments = []; let fresh = []; let rules = [];
   let sensed = { items: [], advisories: [], health: {} };
   let alerts = [];
@@ -71,9 +87,14 @@ export async function runOnce(cfg, { deps = {}, log = console.log } = {}) {
       const s = cfg.sources.sources.find((x) => x.type === 'github-advisories' && x.repo.toLowerCase() === w.repo.toLowerCase());
       if (!s || !sensed.health[s.id]?.ok) notes.push(`這輪沒辦法檢查 ${w.package} 的漏洞，不代表沒有`);
     }
+    writeJson(path.join(cfg.home, 'floating.json'), await detectFloating(cfg));
     checkStop(cfg);
 
-    log('[2/4] 提案');
+    log('[2/4] 研究與提案');
+    if (cfg.research.enabled) {
+      try { await study(cfg, { ...deps.research, log }); } catch (e) { if (e instanceof StopError) throw e; cfg.codeReadable = false; notes.push(`讀程式碼失敗：${e.message}`); }
+      checkStop(cfg);
+    }
     try {
       fresh = await propose(cfg, sensed.items, { ...deps.propose, log });
       markSeen(cfg, sensed.items); // 提案成功才標記看過，失敗的話下一輪會再看到
@@ -88,29 +109,78 @@ export async function runOnce(cfg, { deps = {}, log = console.log } = {}) {
     log('[4/4] 學習');
     try { rules = await distill(cfg, deps.learn); } catch (e) { if (e instanceof StopError) throw e; notes.push(`整理規則失敗：${e.message}`); }
   } catch (e) {
-    if (!(e instanceof StopError)) throw e;
+    if (!(e instanceof StopError)) { saveLast({ finishedAt: now(), error: e.message }); throw e; }
     notes.push('中途收到停止指令，這輪提早結束');
   } finally { release(); }
   const report = writeReport(cfg, { alerts, fresh, experiments, rules, health: sensed.health, notes, sensed: sensed.items.length });
   log(`報告：${report}`);
-  if (cfg.notify === 'macos') {
-    const n = experiments.filter((x) => x.outcome === 'review').length;
-    const bad = alerts.filter((a) => a.level === 'affected' && a.isNew).length;
-    await exec(['/usr/bin/osascript', '-e', `display notification "${bad} 個新漏洞，${n} 個改動等你審，${fresh.length} 個新提案" with title "ai-forge RSI"`], { timeoutMs: 10000 });
-  }
+  saveLast({ finishedAt: now(), ok: !notes.some((n) => n.startsWith('提案失敗')), items: sensed.items.length, fresh: fresh.filter((p) => p.status !== 'dropped').length, dropped: fresh.filter((p) => p.status === 'dropped').length, notes });
+  await notify(cfg, { review: experiments.filter((x) => x.outcome === 'review').length, bad: alerts.filter((a) => a.level === 'affected' && a.isNew).length, fresh: last.fresh });
   return { report, alerts, fresh, experiments, rules, notes };
+}
+
+// 通知只有數字，不含新聞或模型寫的文字。有東西要看才打開審核頁。
+async function notify(cfg, { review, bad, fresh }) {
+  if (cfg.notify !== 'macos' || process.platform !== 'darwin' || !(review + bad + fresh)) return;
+  await exec(['/usr/bin/osascript', '-e', `display notification "${fresh} 個新提案，${review} 個改動等你審，${bad} 個新漏洞" with title "ai-forge 改進報告好了"`], { timeoutMs: 10000 });
+  if (cfg.ui.openOnNews) await exec(['/usr/bin/open', `http://127.0.0.1:${cfg.ui.port}/`], { timeoutMs: 10000 });
+}
+
+function settleResult(cfg, p, r) {
+  fs.appendFileSync(path.join(cfg.home, 'runs.jsonl'), `${JSON.stringify({ at: now(), type: r.outcome === 'queued' ? 'queued' : 'experiment', id: p.id, outcome: r.outcome })}\n`);
+  updateProposal(cfg, p.id, { status: r.outcome, why: r.reason, warn: r.warn, proof: r.proof, detail: r.detail, branch: r.branch, commit: r.commit, base: r.base, outDir: r.outDir, files: r.files, lines: r.lines, summary: r.summary, results: r.results });
+  if (r.outcome !== 'queued' && r.outcome !== 'review') record(cfg, p, { outcome: r.outcome, reason: r.reason, by: 'eval' });
+}
+
+// 上次跑到一半被關機或當掉：把卡在 running 的放回去
+export function recoverRunning(cfg) {
+  if (isLocked(cfg.home)) return;
+  for (const p of loadBacklog(cfg).filter((x) => x.status === 'running')) updateProposal(cfg, p.id, { status: p.before || 'ready', why: '上次沒跑完，可以再按一次' });
+}
+
+// 這個提案現在能驗證到什麼程度
+export function proofLevel(cfg, p) {
+  if (p.kind === 'lab') return cfg.lab.enabled ? 'lab' : 'blocked';
+  const visible = cfg.eval.evals.filter((e) => !e.holdout);
+  if (!cfg.eval.evals.some((e) => e.type === 'gate')) return 'draft';
+  return visible.some((e) => e.type === 'metric' && e.name === p.targetMetric) ? 'metric' : 'gates';
+}
+
+// 你按了「執行」：只跑這一個
+export async function runOne(cfg, id, { deps = {}, log: rawLog = console.log } = {}) {
+  const log = withPhase(cfg, rawLog);
+  const release = acquireLock(cfg.home);
+  if (!release) throw new Error('有其他工作在跑，等它結束再試');
+  try {
+    let p = loadBacklog(cfg).find((x) => x.id === id);
+    if (!p) throw new Error('找不到這個提案');
+    if (!['ready', 'needs-approval', 'needs-eval', 'needs-setup', 'queued', 'eval-broken'].includes(p.status)) throw new Error(`這個提案現在不能執行（${p.status}）`);
+    const level = proofLevel(cfg, p);
+    if (level === 'blocked') throw new Error('實驗機還沒接上');
+    if (level === 'lab' && !/^[\w.-]+\/[\w.-]+$/.test(p.lab?.candidateModel || '')) throw new Error('這個地端提案沒有明確的模型名稱');
+    if (level !== 'draft' && level !== 'lab' && cfg.eval.sandbox !== 'none') {
+      const t = await sandboxSelfTest(cfg, cfg.home);
+      if (!t.ok) throw new Error(`沙箱沒通過自我測試：${t.problems.join('；')}`);
+    }
+    cfg.approvedRules = loadRules(cfg).filter((r) => r.status === 'active').map((r) => r.text);
+    p = updateProposal(cfg, id, { status: 'running', before: p.status, approved: true });
+    let r;
+    try {
+      r = level === 'lab' ? await runLab(cfg, p) : await runExperiment(cfg, p, { ...deps.experiment, level, log });
+    } catch (e) {
+      if (e instanceof StopError) { updateProposal(cfg, id, { status: p.before, why: '你中止了，可以再按一次' }); return { outcome: 'stopped' }; }
+      r = { outcome: 'eval-broken', reason: `沒有完成：${e.message}` };
+    }
+    settleResult(cfg, p, r);
+    return r;
+  } finally { release(); }
 }
 
 async function runExperiments(cfg, { deps, log, notes, experiments }) {
   const open = () => loadBacklog(cfg).filter((p) => p.status === 'review').length;
   const pick = (kinds) => loadBacklog(cfg).filter((p) => kinds(p) && ['ready', 'queued'].includes(p.status)).sort((a, b) => b.score - a.score);
   const isLab = (p) => p.kind === 'lab';
-  const settle = (p, r) => {
-    experiments.push({ p, ...r });
-    fs.appendFileSync(path.join(cfg.home, 'runs.jsonl'), `${JSON.stringify({ at: now(), type: r.outcome === 'queued' ? 'queued' : 'experiment', id: p.id, outcome: r.outcome })}\n`);
-    updateProposal(cfg, p.id, { status: r.outcome, why: r.reason, branch: r.branch, commit: r.commit, outDir: r.outDir });
-    if (r.outcome !== 'queued' && r.outcome !== 'review') record(cfg, p, { outcome: r.outcome, reason: r.reason, by: 'eval' });
-  };
+  const settle = (p, r) => { experiments.push({ p, ...r }); settleResult(cfg, p, r); };
   const budget = () => {
     if (open() >= cfg.limits.maxOpenReviews) return `已有 ${open()} 個改動等你審，先不做新的`;
     if (experimentsThisWeek(cfg) >= cfg.limits.experimentsPerWeek) return '這週的實驗次數用完了';
@@ -146,4 +216,3 @@ async function runExperiments(cfg, { deps, log, notes, experiments }) {
     settle(p, r);
   }
 }
-export { labOnline };

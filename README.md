@@ -57,24 +57,29 @@ npm run weekly      # 週報
 
 ## 改進迴圈（RSI）
 
-`src/rsi/` 把新消息變成對另一個專案的小實驗：看新消息 → 提案 → 在獨立 worktree 改 → 用你設定的評測比較 → 過了才留本機分支給你審 → 記下結果影響下一輪。
+`src/rsi/` 把新消息變成對另一個專案的小實驗。它每天自動跑，你只要看審核頁，按「執行」或「不要」。
 
-- 它改的是程式、prompt 和規則，不是模型本身。
-- 預設只提案，不改程式。永遠不會自己 merge、push 或部署。
-- 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。
-- 不需要 `npm ci`，只用 Node 內建模組。
+1. **研究：** 通讀專案的程式碼，每週重讀一次，平常只讀新的改動。
+2. **提案：** 看 28 個來源的新消息，讀原文查證，再對照實際程式。每個提案都附檔案和行號。
+3. **執行：** 你按了才做。改動在獨立的 git worktree 裡完成，跑完測試和評測，留下本機分支。
+4. **學習：** 你收下或退回的原因會影響下一輪。
+
+它不會 merge、push 或部署。
 
 ```bash
 npm run rsi -- init --project ~/path/to/your-project
 npm run rsi -- doctor
-npm run rsi -- run
+npm run rsi -- auto on --hour 10
 npm run rsi -- help
-npm run test:rsi
 ```
 
-`doctor` 檢查 Claude、沙箱和來源，`run` 跑一輪，`test:rsi` 用假專案和假 Claude 測整套流程。
+- **審核頁：** `http://127.0.0.1:4777/`，只有這台電腦打得開。
+- **手機：** 用 Tailscale。跑 `npm run rsi -- phone <你的Mac>.ts.net`，再跑 `tailscale serve --bg 4777`。
+- **資料：** 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。讀程式碼時，內容會經過你登入的 Claude Code。
+- **機密檔：** `.env`、金鑰、secret 這類檔名會先拿掉才給模型讀。其他要排除的路徑加到 `research.exclude`。
+- **用量：** 通讀一次最多 15 美元（`research.maxBudgetUsd`），其他每次呼叫最多 5 美元（`claude.maxBudgetUsd`）。
 
-來源清單在 `config/rsi-sources.json`，設定範例在 `config/rsi.config.example.json`，實驗機的 benchmark 範本在 `examples/lab/rsi-bench.mjs`。
+測試用 `npm run test:rsi`，它用假專案和假 Claude 跑整套流程。來源清單在 `config/rsi-sources.json`，實驗機的 benchmark 範本在 `examples/lab/rsi-bench.mjs`。
 
 ---
 

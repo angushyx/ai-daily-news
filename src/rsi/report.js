@@ -16,15 +16,22 @@ export function proposalLines(p) {
   ].join('\n');
 }
 
+// 同一個套件可能裝在好幾台機器、版本不同，要分開看
+export function groupAlerts(alerts) {
+  const m = new Map();
+  for (const a of alerts) { const k = `${a.package}|${a.version}|${a.where || ''}`; if (!m.has(k)) m.set(k, []); m.get(k).push(a); }
+  return [...m.values()];
+}
+
 export function writeReport(cfg, { alerts, fresh, experiments, rules, health, notes, sensed }) {
   const out = [`# ai-forge 改進報告 ${todayStr()}`];
   const hit = alerts.filter((a) => a.level === 'affected');
   const other = alerts.filter((a) => a.level !== 'affected');
   if (hit.length) {
-    const groups = [...new Set(hit.map((a) => a.package))].map((pkg) => {
-      const list = hit.filter((a) => a.package === pkg).sort((a, b) => Number(b.isNew) - Number(a.isNew)); // 原本已照嚴重度排
+    const groups = groupAlerts(hit).map((group) => {
+      const list = group.sort((a, b) => Number(b.isNew) - Number(a.isNew)); // 原本已照嚴重度排
       const top = list.slice(0, 5).map((a) => `- ${a.isNew ? '【新】' : ''}[${a.id}](${a.url})${a.severity === 'unknown' ? '' : `（${a.severity}）`}${md(a.text)}。修好的版本：${md(a.patched) || '公告沒寫'}`);
-      return `### ${pkg} ${list[0].version}：${list.length} 個，其中 ${list.filter((a) => a.isNew).length} 個是新的\n${top.join('\n')}${list.length > 5 ? `\n- 另外 ${list.length - 5} 個在 ${path.join(cfg.home, 'alerts.json')}` : ''}`;
+      return `### ${list[0].package} ${list[0].version}${list[0].where ? `（${md(list[0].where)}）` : ''}：${list.length} 個，其中 ${list.filter((a) => a.isNew).length} 個是新的\n${top.join('\n')}${list.length > 5 ? `\n- 另外 ${list.length - 5} 個在 ${path.join(cfg.home, 'alerts.json')}` : ''}`;
     });
     out.push('## 先處理：已知漏洞影響你填的版本', ...groups);
   }

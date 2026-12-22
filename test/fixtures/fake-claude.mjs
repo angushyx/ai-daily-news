@@ -13,6 +13,12 @@ if (tools === '') {
   const f = path.join(dir, 'think.json');
   reply({ structured_output: JSON.parse(fs.readFileSync(f, 'utf8')) });
 }
+if (tools === 'Read,Glob,Grep') {
+  const probe = input.match(/讀這個檔案：(.*)/)?.[1];
+  if (probe) reply({ structured_output: { text: fs.existsSync(path.join(dir, 'leak')) ? fs.readFileSync(probe, 'utf8') : 'DENIED' } });
+  const f = path.join(dir, input.includes('要檢查的提案') ? 'ground.json' : 'study.json');
+  reply({ structured_output: JSON.parse(fs.readFileSync(f, 'utf8')) });
+}
 const title = input.match(/標題：(.*)/)[1];
 const w = (f, s) => { fs.mkdirSync(path.dirname(path.resolve(f)), { recursive: true }); fs.writeFileSync(f, s); };
 const good = "// 搜尋：不分大小寫\nexport const search = (docs, q) => docs.filter((d) => d.toLowerCase().includes(q.toLowerCase()));\n";

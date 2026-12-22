@@ -25,6 +25,7 @@ export function coderPrompt(cfg, p) {
 區域：${f('area')}
 假設：${f('hypothesis')}
 要改什麼：${f('change')}
+相關程式：${(p.code || []).map((c) => `${c.file}:${c.start}-${c.end}`).join('、') || '請自己找'}
 目標評測：${f('targetMetric')}
 失敗條件：${f('failIf')}
 </proposal>
@@ -72,7 +73,8 @@ function link(cfg, dir) {
   return () => made.forEach((l) => fs.rmSync(l, { force: true }));
 }
 
-export async function runExperiment(cfg, p, { write = code, log = console.log } = {}) {
+// level：metric = 要證明變好；gates = 只跑測試；draft = 只做出改動、不執行它。後兩種只給你按過「執行」的提案用。
+export async function runExperiment(cfg, p, { write = code, log = console.log, level = 'metric' } = {}) {
   const repo = cfg.projectPath;
   const work = path.join(cfg.home, 'worktrees', p.id);
   const outDir = path.join(cfg.home, 'experiments', p.id);
@@ -114,14 +116,18 @@ export async function runExperiment(cfg, p, { write = code, log = console.log } 
     await git(dirs.cand, ['clean', '-ffdxq']);
     const commit = (await git(dirs.cand, ['rev-parse', 'HEAD'])).out.trim();
 
+    if (level === 'draft') {
+      keepBranch = true;
+      return finish({ outcome: 'review', proof: 'none', commit, reason: '改好了，但還沒有測試可以跑，只確認過改動範圍', results: [], summary, files: diff.files, lines: diff.lines });
+    }
     const unlink = [link(cfg, dirs.base), link(cfg, dirs.cand)];
     let ev;
     try {
-      ev = await evaluate(cfg, { baseDir: dirs.base, candDir: dirs.cand, tmpRoot: work, targetMetric: p.targetMetric, log: (m) => log(`[eval] ${m}`) });
+      ev = await evaluate(cfg, { baseDir: dirs.base, candDir: dirs.cand, tmpRoot: work, targetMetric: p.targetMetric, allowUnproven: level === 'gates', log: (m) => log(`[eval] ${m}`) });
     } finally { unlink.forEach((u) => u()); }
     const outcome = { pass: 'review', fail: 'rejected', broken: 'eval-broken' }[ev.verdict];
     keepBranch = outcome === 'review';
-    return finish({ outcome, commit, reason: ev.reason, detail: ev.detail, results: ev.results, summary, files: diff.files, lines: diff.lines });
+    return finish({ outcome, proof: ev.proof, commit, reason: ev.reason, detail: ev.detail, results: ev.results, summary, files: diff.files, lines: diff.lines });
   } finally {
     for (const d of Object.values(dirs)) await git(repo, ['worktree', 'remove', '--force', d], { allowFail: true });
     fs.rmSync(work, { recursive: true, force: true });

@@ -43,7 +43,7 @@ export function parseFeed(xml) {
       title: cleanText(tag(b, 'title'), 240),
       url: httpsOnly(tag(b, 'link') || (atomLink ? atomLink[1] : '')),
       publishedAt: t && !Number.isNaN(t.getTime()) ? t.toISOString() : null,
-      summary: cleanText(tag(b, 'description') || tag(b, 'summary') || tag(b, 'content')),
+      summary: cleanText(tag(b, 'description') || tag(b, 'summary') || tag(b, 'content'), 1200),
     };
   });
 }
@@ -182,26 +182,32 @@ export async function pypiAlerts(watch, { get = getJson } = {}) {
       const d = await get(`https://pypi.org/pypi/${encodeURIComponent(w.package)}/${encodeURIComponent(w.version)}/json`);
       if (!Array.isArray(d.vulnerabilities)) throw new Error('回應沒有漏洞欄位');
       for (const v of d.vulnerabilities.filter((x) => !x.withdrawn)) {
-        alerts.push({ level: 'affected', package: w.package, version: w.version, id: v.id, aliases: v.aliases || [], severity: 'unknown', url: httpsOnly(v.link || '') || `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}`, text: cleanText(v.summary || v.details, 160), patched: (v.fixed_in || []).join('、') });
+        alerts.push({ level: 'affected', package: w.package, version: w.version, where: w.where, id: v.id, aliases: v.aliases || [], severity: 'unknown', url: httpsOnly(v.link || '') || `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}`, text: cleanText(v.summary || v.details, 160), patched: (v.fixed_in || []).join('、') });
       }
-    } catch (e) { failed.push(`${w.package}：${cleanText(e.message, 120)}`); }
+    } catch (e) { failed.push(`${w.package} ${w.version}${w.where ? `（${w.where}）` : ''}：${cleanText(e.message, 120)}`); }
   }
   return { alerts, failed };
 }
+// 同一個漏洞常有 CVE、GHSA、PYSEC 三個編號。同一台機器上只算一次，數字才不會灌水。
 export function mergeAlerts(a, b) {
-  const ids = new Set(a.map((x) => x.id));
-  return [...a, ...b.filter((x) => !ids.has(x.id) && !(x.aliases || []).some((i) => ids.has(i)))];
+  const seen = new Map();
+  const spot = (x) => `${x.package}|${x.version}|${x.where || ''}`;
+  const has = (x) => [x.id, ...(x.aliases || [])].some((i) => seen.get(spot(x))?.has(i));
+  const add = (x) => { if (!seen.has(spot(x))) seen.set(spot(x), new Set()); for (const i of [x.id, ...(x.aliases || [])]) seen.get(spot(x)).add(i); };
+  const out = [];
+  for (const x of [...a, ...b]) { if (x.id && has(x)) { add(x); continue; } add(x); out.push(x); }
+  return out;
 }
 
 // 版本對公告：純程式比對，不靠模型判斷
 export function checkWatch(watch, advisories) {
   const alerts = [];
   for (const w of watch) {
-    if (!w.version) { alerts.push({ level: 'unknown', package: w.package, text: '還沒填目前版本，沒辦法比對漏洞' }); continue; }
+    if (!w.version) { alerts.push({ level: 'unknown', package: w.package, where: w.where, text: '還沒填目前版本，沒辦法比對漏洞' }); continue; }
     for (const a of advisories.filter((x) => x.repo.toLowerCase() === w.repo.toLowerCase())) {
       const mine = a.affected.filter((v) => !v.package || v.package.toLowerCase() === w.package.toLowerCase());
       const verdicts = mine.map((v) => { try { return inRange(w.version, v.range); } catch { return null; } });
-      const base = { package: w.package, version: w.version, id: a.id, severity: a.severity, url: a.url, publishedAt: a.publishedAt, text: a.summary, patched: [...new Set(mine.map((v) => v.patched).filter(Boolean))].join('；') };
+      const base = { package: w.package, version: w.version, where: w.where, id: a.id, severity: a.severity, url: a.url, publishedAt: a.publishedAt, text: a.summary, patched: [...new Set(mine.map((v) => v.patched).filter(Boolean))].join('；') };
       if (verdicts.includes(true)) alerts.push({ level: 'affected', ...base });
       else if (!mine.length || verdicts.includes(null)) alerts // 套件名對不上或範圍看不懂，都不能當成安全
         .push({ level: 'unclear', ...base });

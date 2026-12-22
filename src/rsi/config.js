@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isInside, readJson } from './util.js';
+import { isInside, readJson, writeJson } from './util.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -22,6 +22,7 @@ const DEFAULTS = {
   claude: { bin: 'claude', proposeModel: 'opus', codeModel: 'opus', maxBudgetUsd: 5, timeoutMinutes: 30 },
   sense: { lookbackHours: 50, maxItems: 45 },
   propose: { maxNew: 5, maxBacklog: 25 },
+  research: { enabled: true, fullEveryDays: 7, exclude: [], maxBudgetUsd: 15, timeoutMinutes: 45 },
   protectedPaths: [],
   limits: { experimentsPerRun: 1, experimentsPerWeek: 5, maxOpenReviews: 3, maxFiles: 15, maxDiffLines: 400 },
   eval: { sandbox: 'macos', allowLocalPorts: [], link: [], passEnv: [], timeoutMinutes: 15, repeats: 3, confirm: true, evals: [] },
@@ -29,6 +30,7 @@ const DEFAULTS = {
   watch: [],
   lab: { enabled: false },
   notify: 'none',
+  ui: { port: 4777, openOnNews: true, allowedHosts: [] },
 };
 
 const merge = (a, b) => {
@@ -58,6 +60,16 @@ export function loadConfig(home = rsiHome()) {
   return cfg;
 }
 
+// 只改使用者自己的設定檔；改完先驗證，不合格就不寫
+export function patchConfig(home, change) {
+  const file = path.join(home, 'config.json');
+  const raw = readJson(file);
+  change(raw);
+  const probe = merge(DEFAULTS, structuredClone(raw));
+  validate({ ...probe, home, projectPath: expand(probe.projectPath) });
+  writeJson(file, raw);
+}
+
 export function validate(cfg) {
   const bad = (m) => { throw new Error(`設定錯誤：${m}`); };
   if (!cfg.projectPath) bad('缺 projectPath');
@@ -80,6 +92,8 @@ export function validate(cfg) {
     }
   }
   for (const w of cfg.watch) if (!w.package || !w.repo) bad('watch 每一項都要有 package 和 repo');
+  if (!Array.isArray(cfg.ui.allowedHosts) || cfg.ui.allowedHosts.some((h) => !/^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(h))) bad('ui.allowedHosts 只接受 Tailscale 的 .ts.net 名稱');
+  if (!Number.isInteger(cfg.ui.port) || cfg.ui.port < 1024 || cfg.ui.port > 65535) bad('ui.port 要是 1024 到 65535');
   if (cfg.lab.enabled && (!Array.isArray(cfg.lab.runCmd) || !cfg.lab.path)) bad('lab 啟用時要設 lab.path 和 lab.runCmd');
 }
 

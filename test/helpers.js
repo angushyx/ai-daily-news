@@ -39,6 +39,7 @@ console.log(JSON.stringify({ recall: qs.filter(([q, i]) => search(docs, q).inclu
       { name: 'recall', type: 'metric', cmd: score([]), json: 'recall', better: 'higher', minDelta: 0.05 },
       { name: 'secret-recall', type: 'metric', holdout: true, cmd: score(['holdout']), json: 'recall', better: 'higher', minDelta: 0.05 },
     ] },
+    research: { enabled: false },
     hardware: { oldgpu: { vramGb: 32, unsupportedFormats: ['fp8', 'fp4'], lockedEngines: { vllm: '1.2.3.post1' } }, newgpu: { vramGb: 32 }, cloud: {} },
     ...over,
   };

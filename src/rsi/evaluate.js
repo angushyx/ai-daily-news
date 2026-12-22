@@ -33,7 +33,7 @@ export function compareMetric(e, base, cand) {
 }
 
 // 回傳 verdict：pass｜fail｜broken（broken = 評測或基準本身壞了，不能怪提案）
-export async function evaluate(cfg, { baseDir, candDir, tmpRoot, targetMetric, log = () => {} }) {
+export async function evaluate(cfg, { baseDir, candDir, tmpRoot, targetMetric, allowUnproven = false, log = () => {} }) {
   const tmp = { base: path.join(tmpRoot, 'tmp-base'), cand: path.join(tmpRoot, 'tmp-cand') };
   for (const t of Object.values(tmp)) fs.mkdirSync(t, { recursive: true });
   const run = (e, side) => runSandboxed(cfg, e.cmd, { cwd: side === 'base' ? baseDir : candDir, tmp: tmp[side], extraEnv: { RSI_EVAL: e.name } });
@@ -76,6 +76,9 @@ export async function evaluate(cfg, { baseDir, candDir, tmpRoot, targetMetric, l
       if (target && !m.improved) return fail(round === 1 ? `${label(e)} 沒有明顯變好` : `${label(e)} 重跑後不再變好`, `${m.baseline} → ${m.candidate}（門檻 ${e.minDelta}，雜訊 ${m.noise.toFixed(4)}）`);
     }
   }
+  if (!results.some((r) => r.target) && allowUnproven) {
+    return { verdict: 'pass', proof: 'gates', reason: '測試都過，但沒有評測能證明真的變好，要靠你判斷', detail: '', results };
+  }
   if (!results.some((r) => r.target)) return { verdict: 'broken', reason: `找不到目標評測 ${targetMetric}`, detail: '', results };
-  return { verdict: 'pass', reason: '所有 gate 都過，目標評測兩輪都變好，其他評測沒有變差', detail: '', results };
+  return { verdict: 'pass', proof: 'metric', reason: '所有 gate 都過，目標評測兩輪都變好，其他評測沒有變差', detail: '', results };
 }

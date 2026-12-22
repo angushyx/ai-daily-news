@@ -1,5 +1,6 @@
-// 呼叫 Claude Code headless。兩種身分，權限完全分開：
+// 呼叫 Claude Code headless。三種身分，權限完全分開：
 //   think()：讀得到新聞與專案脈絡，但沒有任何工具，只能回文字。
+//   inspect()：只能讀指定目錄裡的檔案，不能改、不能執行、沒有網路，也看不到新聞原文。
 //   code() ：能改 worktree 裡的檔案，但讀不到新聞原文、沒有 Bash、沒有網路、沒有 MCP。
 import { exec, StopError } from './util.js';
 
@@ -12,10 +13,10 @@ export function baseEnv(extra = []) {
 }
 const CLAUDE_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS'];
 
-async function call(cfg, args, input, cwd) {
+async function call(cfg, args, input, cwd, { budget = cfg.claude.maxBudgetUsd, minutes = cfg.claude.timeoutMinutes } = {}) {
   const r = await exec([cfg.claude.bin, '-p', '--restricted', '--strict-mcp-config', '--no-session-persistence',
-    '--output-format', 'json', '--max-budget-usd', String(cfg.claude.maxBudgetUsd), ...args], {
-    cwd, input, env: baseEnv(CLAUDE_ENV), timeoutMs: cfg.claude.timeoutMinutes * 60000, stopFile: cfg.stopFile,
+    '--output-format', 'json', '--max-budget-usd', String(budget), ...args], {
+    cwd, input, env: baseEnv(CLAUDE_ENV), timeoutMs: minutes * 60000, stopFile: cfg.stopFile,
   });
   if (r.reason === 'stopped') throw new StopError('收到停止指令');
   if (r.reason === 'timeout') throw new Error('Claude 逾時');
@@ -33,6 +34,12 @@ function parseLoose(text) {
 export async function think(cfg, { system, prompt, schema }) {
   const env = await call(cfg, ['--model', cfg.claude.proposeModel, '--tools', '', '--system-prompt', system,
     '--json-schema', JSON.stringify(schema)], prompt, cfg.home);
+  return env.structured_output ?? parseLoose(env.result);
+}
+
+export async function inspect(cfg, { system, prompt, schema, cwd }) {
+  const env = await call(cfg, ['--model', cfg.claude.researchModel || cfg.claude.proposeModel, '--tools', 'Read,Glob,Grep', '--permission-prompts', 'none',
+    '--append-system-prompt', system, '--json-schema', JSON.stringify(schema)], prompt, cwd, { budget: cfg.research.maxBudgetUsd, minutes: cfg.research.timeoutMinutes });
   return env.structured_output ?? parseLoose(env.result);
 }
 

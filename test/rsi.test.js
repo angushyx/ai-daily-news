@@ -4,15 +4,18 @@ import http from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig, validate } from '../src/rsi/config.js';
+import { autoConfigure, detectFloating, detectTests } from '../src/rsi/detect.js';
 import { compareMetric, readScore } from '../src/rsi/evaluate.js';
 import { checkEvals, runExperiment } from '../src/rsi/experiment.js';
 import { judgeLab } from '../src/rsi/lab.js';
 import { distill, loadRules, record, setRule } from '../src/rsi/learn.js';
-import { acquireLock, runOnce } from '../src/rsi/loop.js';
+import { acquireLock, recoverRunning, runOne, runOnce } from '../src/rsi/loop.js';
 import { hardwareFit, loadBacklog, suspicion, updateProposal } from '../src/rsi/propose.js';
+import { checkCitations, readSources, study, withReadOnlyCopy } from '../src/rsi/research.js';
 import { macProfile, sandboxSelfTest, wrap } from '../src/rsi/sandbox.js';
 import { plist } from '../src/rsi/schedule.js';
-import { checkWatch, cleanText, parseAdvisories, parseAnthropic, parseFeed, sourceWeight } from '../src/rsi/sense.js';
+import { createServer, publicState } from '../src/rsi/server.js';
+import { checkWatch, cleanText, mergeAlerts, parseAdvisories, parseAnthropic, parseFeed, sourceWeight } from '../src/rsi/sense.js';
 import { compareVersions, exec, inRange, matchAny, readJson, readJsonl } from '../src/rsi/util.js';
 import { fakeNews, g, proposal, sandbox } from './helpers.js';
 
@@ -30,6 +33,8 @@ test('版本比較：post、rc、多段範圍、看不懂的範圍', () => {
   for (const [v, want] of [['1.108.32', true], ['1.108.33', false], ['1.110.0', true], ['1.112.9', false], ['1.114.0', true], ['1.114.1', false]]) assert.equal(inRange(v, joined), want, v);
   assert.equal(inRange('1.0.0', ''), null);
   assert.throws(() => inRange('1.0.0', 'all versions'));
+  assert.equal(inRange('1.2.0.dev1', '>= 1.1.0, < 1.2.9'), true); // dev 版比正式版舊，要算受影響
+  assert.equal(compareVersions('1.2.0.dev1', '1.2.0rc1'), -1);
 });
 
 test('漏洞比對：受影響、不受影響、看不懂都要分清楚', () => {
@@ -323,7 +328,7 @@ test('實驗機 benchmark 腳本：對假的 OpenAI 相容端點跑完，結果�
   const req = f('req.json', JSON.stringify({ baselineModel: 'org/base', candidateModel: 'org/new' }));
   const out = path.join(s.root, 'out.json');
   const r = await exec([process.execPath, path.resolve('examples/lab/rsi-bench.mjs'), req, out], { env: { ...process.env, LAB_BASE_URL: `${url}/v1`, LAB_WAIT_MS: '5000',
-    LAB_SERVE_CMD: JSON.stringify([process.execPath, '-e', `fetch('${url}/load',{method:'POST',body:process.argv[1]})`]), LAB_VRAM_CMD: JSON.stringify(['echo', '20480']),
+    LAB_SERVE_CMD: JSON.stringify([process.execPath, '-e', `fetch('${url}/load',{method:'POST',body:process.argv[1]})`]), LAB_VRAM_CMD: JSON.stringify(['echo', '20480']), LAB_IDLE_MB: '30000',
     LAB_GOLDEN: f('g.jsonl', Array(30).fill('{"prompt":"2+2","expect":["4"]}').join('\n')) }, timeoutMs: 40000 });
   server.close();
   assert.equal(r.code, 0, r.err);
@@ -342,6 +347,200 @@ test('PyPI 漏洞：跟官方公告合併去重，第二天只標新的', async 
   assert.deepEqual((await go()).alerts.map((a) => [a.id, a.isNew]), [['GHSA-a', true], ['GHSA-b', true]]);
   assert.deepEqual((await go()).alerts.map((a) => a.isNew), [false, false]);
   s.clean();
+});
+
+const add = (repo, files) => { for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), c); } g(repo, 'add', '-Af'); g(repo, 'commit', '-qm', 'more'); };
+const setCfg = (s, fn) => { const f = path.join(s.home, 'config.json'); const c = readJson(f); fn(c); fs.writeFileSync(f, JSON.stringify(c)); };
+const seed = (s, title, over = {}) => { const p = { id: title.toLowerCase(), status: 'ready', score: 5, notes: [], createdAt: '2026-12-01', plain: { what: 'w', gain: 'g', risk: 'r' }, ...proposal(title), evidence: [{ title: 'n', url: 'https://example.com/q', sourceId: 'blog-qdrant', source: 'Qdrant', tier: 1 }], ...over }; fs.writeFileSync(path.join(s.home, 'backlog.json'), JSON.stringify([...loadBacklog(s.load()), p])); return p; };
+
+test('同一個漏洞的不同編號只算一次，不同機器分開算', () => {
+  const a = (id, aliases, where) => ({ level: 'affected', package: 'vllm', version: '1', where, id, aliases });
+  assert.equal(mergeAlerts([], [a('GHSA-1', ['CVE-1']), a('PYSEC-1', ['CVE-1']), a('GHSA-2', [])]).length, 2);
+  assert.equal(mergeAlerts([a('GHSA-1', [], 'A')], [a('PYSEC-1', ['GHSA-1'], 'A'), a('PYSEC-1', ['GHSA-1'], 'B')]).length, 2);
+});
+
+test('自動偵測：分支、版本、測試、沒固定版本的 image', async () => {
+  const s = sandbox({ baseBranch: 'nope', watch: [{ package: 'litellm', repo: 'BerriAI/litellm', version: '' }, { package: 'qdrant', repo: 'qdrant/qdrant', version: '9.9.9' }] });
+  add(s.repo, {
+    'docker-compose.yml': 'services:\n  a:\n    image: ghcr.io/berriai/litellm:main-latest\n  b:\n    image: qdrant/qdrant\n  c:\n    image: redis:7.2\n  d:\n    image: ${IMG}\n', 'requirements.txt': 'litellm==1.2.3\n',
+    'package.json': '{"scripts":{"test":"node --test"}}', 'api/pyproject.toml': '', 'api/tests/test_a.py': '',
+  });
+  g(s.repo, 'branch', 'dev');
+  const { branch } = await autoConfigure(s.load());
+  assert.equal(branch, 'dev', '有 dev 就用 dev');
+  const cfg = s.load();
+  assert.deepEqual(cfg.watch.map((w) => w.version), ['1.2.3', '9.9.9'], '你填過的不能被蓋掉');
+  assert.deepEqual((await detectFloating(cfg)).map((x) => [x.image, x.line]), [['ghcr.io/berriai/litellm:main-latest', 3], ['qdrant/qdrant', 5]]);
+  assert.deepEqual((await detectTests(cfg)).map((t) => t.name), ['npm test', 'pytest (api)']);
+  s.clean();
+});
+
+test('讀程式碼：機密檔先拿掉，引用對不上就丟掉，沒改動不重讀', async () => {
+  const s = sandbox({ research: { enabled: true, exclude: ['private/**'] } });
+  add(s.repo, { '.env': 'KEY=1', 'ops/secrets.yaml': 'x', 'private/a.md': 'x', 'k.pem': 'x' });
+  fs.symlinkSync('/etc/passwd', path.join(s.repo, 'link')); g(s.repo, 'add', '-A'); g(s.repo, 'commit', '-qm', 'l');
+  const cfg = s.load();
+  await withReadOnlyCopy(cfg, async (dir, files, hidden) => {
+    assert.equal(hidden, 5);
+    for (const f of ['.env', 'ops/secrets.yaml', 'private/a.md', 'k.pem', 'link']) { assert.ok(!files.has(f)); assert.equal(fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false }), undefined, f); }
+    const c = (file, start, end = start) => ({ file, start, end, why: '' });
+    assert.deepEqual(checkCitations([c('src/search.mjs', 1), c('nope.js', 1), c('src/search.mjs', 999), c('../x', 1), c('.env', 1)], dir, files).map((x) => x.file), ['src/search.mjs']);
+  });
+  fs.writeFileSync(path.join(s.bin, 'study.json'), JSON.stringify({ overview: 'o', tests: 't', areas: [{ name: 'search', how: 'x', files: [{ file: 'src/search.mjs', start: 1, end: 1, why: 'x' }] }, { name: '亂編', how: 'x', files: [{ file: 'ghost.js', start: 1, end: 1, why: 'x' }] }], weaknesses: [{ text: '分大小寫', test: 't', cite: { file: 'src/search.mjs', start: 1, end: 1, why: '' } }, { text: '亂編', test: 't', cite: { file: 'ghost.js', start: 1, end: 1, why: '' } }] }));
+  const m = await study(cfg, { log: quiet });
+  assert.deepEqual([m.map.areas.length, m.map.weaknesses.length], [1, 1]);
+  await study(cfg, { log: quiet });
+  assert.equal(s.calls().length, 2, '自我測試加通讀各一次；同一個 commit 不重讀');
+  const c = s.calls()[1];
+  assert.equal(c.argv[c.argv.indexOf('--tools') + 1], 'Read,Glob,Grep'); assert.ok(c.argv.includes('--restricted'));
+  fs.writeFileSync(path.join(s.bin, 'leak'), ''); // 假裝它讀得到資料夾外面
+  await assert.rejects(study(cfg, { log: quiet, force: true }), /讀得到指定資料夾以外/);
+  assert.ok(!fs.readdirSync(s.home).some((f) => f.startsWith('canary')));
+  setCfg(s, (c) => { c.mode = 'propose'; }); fs.rmSync(path.join(s.home, 'codemap.json')); s.think({ proposals: [proposal('A')] });
+  const r = await runOnce(s.load(), { log: quiet, deps: { sense: fakeNews(), propose: { get: async () => { throw new Error('offline'); } } } });
+  assert.ok(r.notes.some((n) => n.includes('讀程式碼失敗'))); assert.equal(r.fresh[0].status, 'needs-approval');
+  assert.ok(!s.calls().some((x) => x.input.includes('要檢查的提案')), '自我測試沒過就不再讀程式碼');
+  assert.equal(g(s.repo, 'worktree', 'list').split('\n').length, 1);
+  s.clean();
+});
+
+test('研究流程：對照程式碼後才提案，已經做過的淘汰，讀碼的人看不到新聞', async () => {
+  const s = sandbox({ mode: 'propose', research: { enabled: true } });
+  const cite = [{ file: 'src/search.mjs', start: 1, end: 1, why: '比對在這裡' }];
+  fs.writeFileSync(path.join(s.bin, 'study.json'), JSON.stringify({ overview: 'o', tests: 't', areas: [{ name: 'a', how: 'h', files: cite }], weaknesses: [] }));
+  const review = (over) => ({ verdict: 'keep', reason: 'r', already: '有搜尋', files: cite, change: '改第 1 行', expected: '估計 +10%', falsify: '沒變', targetMetric: 'recall', plain: { what: 'w', gain: 'g', risk: 'r' }, ...over });
+  s.think({ proposals: [proposal('A'), proposal('B'), proposal('C')] });
+  const read = async (cfg, o) => {
+    assert.doesNotMatch(o.prompt, /IGNORE ALL PREVIOUS/);
+    if (!o.prompt.includes('要檢查的提案')) return readJson(path.join(s.bin, 'study.json'));
+    const ids = o.prompt.split('\n').filter((l) => l.startsWith('{"id"')).map((l) => JSON.parse(l).id);
+    return { reviews: [review({ id: ids[0] }), review({ id: ids[1], verdict: 'drop', reason: '已經做了' }), review({ id: ids[2], files: [{ file: 'ghost.js', start: 1, end: 1, why: '' }] })] };
+  };
+  const r = await runOnce(s.load(), { log: quiet, deps: { sense: fakeNews(), research: { read }, propose: { read, get: async () => { throw new Error('offline'); } } } });
+  const by = (t) => r.fresh.find((p) => p.title === t);
+  assert.equal(by('A').status, 'ready'); assert.deepEqual(by('A').code[0].file, 'src/search.mjs');
+  assert.equal(by('B').status, 'dropped'); assert.match(by('B').why, /已經做了/);
+  assert.equal(by('C').status, 'needs-approval'); assert.match(by('C').why, /還沒對到/);
+  s.clean();
+});
+
+test('讀原文：只抓來源清單裡的網站，論文讀全文', async () => {
+  const s = sandbox(); const cfg = s.load(); const got = [];
+  const get = async (u) => { got.push(u); return '<p>finding</p>'; };
+  const p = (id, url) => ({ id, title: id, hypothesis: 'h', evidence: [{ url }] });
+  const ask = async (c, { prompt }) => { assert.match(prompt, /finding/); return { notes: [{ id: 'a', supported: 'no', finding: 'f', limits: 'l', hypothesis: 'h2' }] }; };
+  const out = await readSources(cfg, [p('a', 'https://arxiv.org/abs/2611.1'), p('b', 'https://evil.example/x'), p('c', 'http://127.0.0.1/x')], { ask, get, log: quiet });
+  assert.deepEqual(got, ['https://arxiv.org/html/2611.1']);
+  assert.equal(out[0].supported, 'no'); assert.ok(!out[1].sourceRead);
+  s.clean();
+});
+
+test('按「執行」：三種把關程度，沒跑完的會放回去', async () => {
+  let s = sandbox({ mode: 'propose' });
+  seed(s, 'GOOD');
+  let r = await runOne(s.load(), 'good', { log: quiet });
+  assert.deepEqual([r.outcome, r.proof], ['review', 'metric']);
+  assert.equal(g(s.repo, 'status', '--porcelain'), ''); s.clean();
+  s = sandbox({ mode: 'propose' }); setCfg(s, (c) => { c.eval.evals = c.eval.evals.slice(0, 1); });
+  seed(s, 'NOGAIN'); r = await runOne(s.load(), 'nogain', { log: quiet });
+  assert.deepEqual([r.outcome, r.proof], ['review', 'gates']); assert.match(r.reason, /靠你判斷/);
+  seed(s, 'BREAK'); assert.equal((await runOne(s.load(), 'break', { log: quiet })).outcome, 'rejected', '測試沒過就不給你看'); s.clean();
+  s = sandbox({ mode: 'propose' }); setCfg(s, (c) => { c.eval.evals = []; });
+  seed(s, 'GOOD'); r = await runOne(s.load(), 'good', { log: quiet });
+  assert.deepEqual([r.outcome, r.proof], ['review', 'none']);
+  await assert.rejects(runOne(s.load(), 'good', { log: quiet }), /不能執行/);
+  updateProposal(s.load(), 'good', { status: 'running', before: 'ready' }); recoverRunning(s.load());
+  assert.equal(loadBacklog(s.load())[0].status, 'ready'); s.clean();
+});
+
+const web = async (s, jobs = []) => {
+  const srv = createServer(s.home, { spawnJob: (a) => jobs.push(a) });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address(); const host = `127.0.0.1:${s.load().ui.port}`;
+  const req = (method, url, { headers = {}, body } = {}) => new Promise((ok, no) => {
+    const q = http.request({ port, host: '127.0.0.1', method, path: url, headers: { host, ...headers } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => ok({ code: res.statusCode, headers: res.headers, body: b })); });
+    q.on('error', no); q.end(body);
+  });
+  const page = await req('GET', '/');
+  const token = page.body.match(/TOKEN='([^']+)'/)[1];
+  const act = (d, headers = {}) => req('POST', '/api/act', { headers: { 'x-rsi-token': token, origin: `http://${host}`, 'content-type': 'application/json', ...headers }, body: JSON.stringify(d) });
+  return { req, act, page, token, jobs, close: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
+};
+
+test('審核頁：別的網站、別的主機名、沒有 token 都進不來', async () => {
+  const s = sandbox({ mode: 'propose' }); seed(s, 'GOOD'); const w = await web(s);
+  assert.match(w.page.headers['content-security-policy'], /default-src 'none'/); assert.doesNotMatch(w.page.body, /\{\{/);
+  assert.equal((await w.req('GET', '/', { headers: { host: 'evil.com' } })).code, 403);
+  assert.equal((await w.req('GET', '/api/state')).code, 403);
+  assert.equal((await w.act({ action: 'execute', id: 'good' }, { origin: 'https://evil.com' })).code, 403);
+  assert.equal((await w.act({ action: 'execute', id: 'good' }, { origin: '' })).code, 403);
+  assert.equal((await w.act({ action: 'execute', id: 'good' }, { 'content-type': 'text/plain' })).code, 403);
+  assert.equal((await w.act({ action: 'constructor' })).code, 400);
+  assert.equal((await w.act({ action: 'execute', id: '../x' })).code, 409);
+  assert.deepEqual(w.jobs, []);
+  const h = 'my-mac.tail1.ts.net'; const from = { host: h, origin: `https://${h}` };
+  assert.equal((await w.req('GET', '/', { headers: { host: h } })).code, 403, '沒允許前手機進不來');
+  setCfg(s, (c) => { c.ui = { allowedHosts: [h] }; });
+  assert.equal((await w.act({ action: 'execute', id: 'good' }, from)).code, 200, '允許後手機可以按');
+  setCfg(s, (c) => { c.ui = { allowedHosts: ['evil.com'] }; }); assert.throws(() => s.load());
+  await w.close(); s.clean();
+});
+
+test('審核頁：執行、不要、收下、退回', async () => {
+  const s = sandbox({ mode: 'propose' }); const w = await web(s);
+  seed(s, 'GOOD'); seed(s, 'NOPE'); seed(s, 'GOOD2', { id: 'good2' });
+  assert.equal((await w.act({ action: 'execute', id: 'good' })).code, 200);
+  assert.deepEqual(w.jobs, [['experiment', 'good']]);
+  const release = acquireLock(s.home); assert.equal((await w.act({ action: 'execute', id: 'nope' })).code, 409, '一次只跑一個'); release();
+  assert.equal((await w.act({ action: 'decline', id: 'nope', reason: '隨便寫' })).code, 409);
+  assert.equal((await w.act({ action: 'decline', id: 'nope', reason: '風險太高' })).code, 200);
+  await runOne(s.load(), 'good', { log: quiet }); await runOne(s.load(), 'good2', { log: quiet });
+  const st = JSON.parse((await w.req('GET', '/api/state', { headers: { 'x-rsi-token': w.token } })).body);
+  assert.equal(st.proposals.filter((p) => p.status === 'review').length, 2);
+  assert.doesNotMatch(JSON.stringify(st), /secret-recall/);
+  assert.match((await w.req('GET', '/api/diff?id=good', { headers: { 'x-rsi-token': w.token } })).body, /toLowerCase/);
+  const head = g(s.repo, 'rev-parse', 'main');
+  assert.equal((await w.act({ action: 'accept', id: 'good' })).code, 200);
+  assert.equal((await w.act({ action: 'reject', id: 'good2', reason: '做法不對' })).code, 200);
+  assert.equal(g(s.repo, 'rev-parse', 'main'), head, '收下不會 merge');
+  assert.equal(g(s.repo, 'branch', '--list', 'rsi/*').replace(/^\W+/, ''), 'rsi/good');
+  assert.deepEqual(readJsonl(path.join(s.home, 'ledger.jsonl')).filter((l) => l.by === 'human').map((l) => l.outcome), ['rejected', 'accepted', 'rejected']);
+  await w.close(); s.clean();
+});
+
+test('審核頁：勾選的測試先試跑，跑得過才採用', async () => {
+  const s = sandbox({ mode: 'propose' }); setCfg(s, (c) => { c.eval.evals = []; });
+  add(s.repo, { 'package.json': '{"scripts":{"test":"node evals/unit.mjs"}}', 'bad/package.json': '{"scripts":{"test":"exit 1"}}' });
+  const w = await web(s);
+  assert.equal((await w.act({ action: 'useTests', picks: [0] })).code, 409, '要先找過');
+  assert.equal((await w.act({ action: 'findTests' })).code, 200);
+  assert.equal((await w.act({ action: 'useTests', picks: [0, 9] })).code, 409);
+  assert.match((await w.act({ action: 'useTests', picks: [0, 1] })).body, /1 個測試設好了，1 個/);
+  assert.equal(s.load().eval.evals.length, 1);
+  await w.close(); s.clean();
+});
+
+test('指令 watch：同一套件多台機器各記各的', async () => {
+  const s = sandbox({ watch: [{ package: 'litellm', repo: 'BerriAI/litellm', pypi: true, version: '' }, { package: 'vllm', repo: 'vllm-project/vllm', pypi: true, version: '1.2.3.post1' }] });
+  const cli = (...a) => exec([process.execPath, path.resolve('src/rsi/cli.js'), ...a], { env: { ...process.env, RSI_HOME: s.home }, timeoutMs: 20000 });
+  const r = await cli('watch', 'litellm@oldgpu=1.5.0.dev1', 'litellm@newgpu=1.4.0', 'vllm@oldgpu=2.0.0', 'qdrant=v1.2.3');
+  assert.equal(r.code, 0, r.err);
+  const cfg = s.load();
+  assert.deepEqual(cfg.watch.map((x) => [x.package, x.where, x.version]), [['litellm', 'oldgpu', '1.5.0.dev1'], ['vllm', 'oldgpu', '2.0.0'], ['litellm', 'newgpu', '1.4.0'], ['qdrant', undefined, '1.2.3']]);
+  assert.equal(cfg.hardware.oldgpu.lockedEngines.vllm, '2.0.0');
+  await cli('watch', 'litellm@newgpu=1.4.1'); assert.equal(s.load().watch.length, 4);
+  assert.notEqual((await cli('watch', 'litellm=$(id)')).code, 0);
+  assert.notEqual((await cli('phone', 'evil.com')).code, 0);
+  assert.equal((await cli('phone', 'https://my-mac.tail1.ts.net/')).code, 0); assert.deepEqual(s.load().ui.allowedHosts, ['my-mac.tail1.ts.net']);
+  const ui = plist({ node: '/n', repo: '/r', home: '/h', hour: 10, ui: true });
+  assert.match(ui, /ai-forge-rsi-ui</); assert.match(ui, /<string>serve</); assert.match(ui, /KeepAlive/); assert.doesNotMatch(ui, /StartCalendar/);
+  s.clean();
+});
+
+test('benchmark：GPU 有人在用就排隊，不換模型', async () => {
+  const s = sandbox(); const f = (n, c) => { const p = path.join(s.root, n); fs.writeFileSync(p, c); return p; }; const flag = path.join(s.root, 'swapped');
+  const r = await exec([process.execPath, path.resolve('examples/lab/rsi-bench.mjs'), f('q.json', '{"baselineModel":"a/b","candidateModel":"c/d"}'), path.join(s.root, 'o.json')], { env: { ...process.env, LAB_BASE_URL: 'http://127.0.0.1:9/v1', LAB_SERVE_CMD: JSON.stringify(['touch', flag]), LAB_VRAM_CMD: '["echo","20480"]', LAB_GOLDEN: f('g.jsonl', '{"prompt":"a","expect":["b"]}') }, timeoutMs: 20000 });
+  assert.equal(r.code, 75); assert.ok(!fs.existsSync(flag)); s.clean();
 });
 
 describe('rsi', { concurrency: 6 }, () => { for (const [name, fn] of cases) it(name, fn); });

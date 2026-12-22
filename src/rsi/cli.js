@@ -3,30 +3,41 @@ import '../bootstrap.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { baseEnv, REQUIRED_FLAGS } from './claude.js';
-import { experimentBlockers, loadConfig, REPO_ROOT, rsiHome } from './config.js';
+import { autoConfigure } from './detect.js';
+import { experimentBlockers, loadConfig, patchConfig, REPO_ROOT, rsiHome } from './config.js';
 import { checkEvals, git } from './experiment.js';
 import { labOnline } from './lab.js';
 import { loadRules, record, setRule } from './learn.js';
-import { experimentsThisWeek, runOnce } from './loop.js';
+import { acquireLock, experimentsThisWeek, runOnce, runOne } from './loop.js';
 import { loadBacklog, updateProposal } from './propose.js';
 import { proposalLines } from './report.js';
+import { readerSelfTest, study } from './research.js';
 import { sandboxSelfTest } from './sandbox.js';
 import { install, uninstall } from './schedule.js';
 import { sense, sourceWeight } from './sense.js';
+import { serve } from './server.js';
 import { exec, readJson, writeJson } from './util.js';
 
 const [cmd = 'help', ...args] = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
 const HELP = `用法：npm run rsi -- <指令>
 
+最常用
+  auto on [--hour 10]                   偵測設定、每天自動跑、打開審核頁
+  auto off                              全部關掉
+  open                                  打開審核頁
+  watch <套件>[@哪台]=<版本> ...        記下正在用的版本，拿來比對漏洞
+  phone <你的Mac>.ts.net                允許手機經 Tailscale 打開審核頁
+
 設定
   init --project <路徑> [--base main]   建立 ~/.ai-forge-rsi/config.json
   doctor                                檢查設定、Claude、沙箱和所有來源
   eval-check                            同一版本跟自己比，確認評測穩不穩
-  schedule on|off [--hour 10]           開關每天的 launchd 排程
 
 執行
   run                                   跑一輪
+  study                                 重新通讀專案的程式碼
+  experiment <id>                       只跑這一個提案
   stop / resume                         立刻停用／恢復
 
 審核
@@ -77,7 +88,7 @@ const commands = {
     line(help.code === 0 && !missing.length, 'Claude Code 支援需要的隔離選項', help.code ? '找不到 claude 指令' : `太舊，缺 ${missing.join(' ')}，請跑 claude update`);
     if (help.code === 0 && !missing.length) {
       const { think } = await import('./claude.js');
-      try { await think(cfg, { system: '回 JSON。', prompt: '回 {"ok":true}', schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } } }); line(true, 'Claude 已登入，可以 headless 執行'); } catch (e) { line(false, 'Claude 可以 headless 執行', e.message); }
+      try { await think(cfg, { system: '回 JSON。', prompt: '回 {"ok":true}', schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } } }); line(true, 'Claude 已登入，可以 headless 執行'); try { await readerSelfTest(cfg); line(true, '讀程式碼的 Claude 看不到專案以外的檔案'); } catch (e) { line(false, '讀程式碼的 Claude 看不到專案以外的檔案', e.message); } } catch (e) { line(false, 'Claude 可以 headless 執行', e.message); }
     }
     for (const w of cfg.watch) line(!!w.version, `${w.package} 有填目前版本`, '在 config.json 的 watch 填版本，才能比對漏洞');
     const blockers = experimentBlockers(cfg);
@@ -98,6 +109,56 @@ const commands = {
     for (const r of rows) console.log(`${r.ok ? '✓' : '✗'} ${r.name}：${r.text}`);
     process.exitCode = rows.length && rows.every((r) => r.ok) ? 0 : 1;
   },
+
+  async auto(cfg) {
+    if (args[0] === 'off') { console.log(await uninstall()); return; }
+    if (args[0] !== 'on') throw new Error('用 auto on 或 auto off');
+    const { branch, versions } = await autoConfigure(cfg);
+    console.log(`✓ 使用 ${path.basename(cfg.projectPath)} 的 ${branch} 分支`);
+    for (const w of cfg.watch) console.log(w.version ? `✓ ${w.package}${w.where ? `（${w.where}）` : ''} ${w.version}${w.versionFrom === 'repo' ? '，從 repo 讀到的' : ''}` : `－ ${w.package} 不知道版本${versions[w.package]?.length ? `，repo 裡有 ${versions[w.package].join('、')}` : ''}`);
+    console.log(`✓ ${await install(cfg, Number(opt('hour') ?? 10), { ui: true })}`);
+    const url = `http://127.0.0.1:${cfg.ui.port}/`;
+    for (let i = 0; i < 40; i++) {
+      const up = await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+      if (up) { console.log(`✓ 審核頁：${url}`); await exec(['/usr/bin/open', url], { timeoutMs: 10000 }); return; }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new Error(`審核頁沒有起來。如果 macOS 跳出「想要取用桌面檔案夾」，按允許，再跑一次。紀錄在 ${path.join(cfg.home, 'ui.err')}`);
+  },
+  async open(cfg) { await exec(['/usr/bin/open', `http://127.0.0.1:${cfg.ui.port}/`], { timeoutMs: 10000 }); },
+  async serve(cfg) { await serve(cfg); console.log(`審核頁：http://127.0.0.1:${cfg.ui.port}/`); },
+  // 例：watch litellm@prod=1.2.3 qdrant=1.0.0。同一個套件可以有好幾台，各記各的
+  watch(cfg) {
+    const REPOS = { litellm: 'BerriAI/litellm', vllm: 'vllm-project/vllm', qdrant: 'qdrant/qdrant' };
+    const list = args.map((a) => { const m = a.match(/^([\w.-]+)(?:@([\w.-]{1,30}))?=(v?\d[\w.+-]*)$/); if (!m) throw new Error(`看不懂：${a}`); return { package: m[1].toLowerCase(), where: m[2], version: m[3].replace(/^v/, '') }; });
+    if (!list.length) { for (const w of cfg.watch) console.log(`${w.package}${w.where ? `（${w.where}）` : ''}：${w.version || '沒填'}`); return; }
+    patchConfig(cfg.home, (raw) => {
+      raw.watch ||= [];
+      for (const n of list) {
+        const mine = raw.watch.filter((w) => w.package === n.package);
+        const repo = mine[0]?.repo || REPOS[n.package];
+        if (!repo) throw new Error(`不認得 ${n.package}，請在 config.json 的 watch 填它的 repo`);
+        const old = mine.find((w) => w.where === n.where) || mine.find((w) => !w.where && !list.some((x) => x.package === n.package && !x.where));
+        const next = { ...(old || { package: n.package, repo, ...(n.package === 'qdrant' ? {} : { pypi: true }) }), ...n };
+        delete next.versionFrom; if (!n.where) delete next.where;
+        if (old) raw.watch[raw.watch.indexOf(old)] = next; else raw.watch.push(next);
+        const locks = raw.hardware?.[n.where]?.lockedEngines;
+        if (locks && n.package in locks) locks[n.package] = n.version;
+      }
+    });
+    console.log(`記下 ${list.length} 個版本`);
+  },
+  phone(cfg) {
+    const host = String(args[0] || '').toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '');
+    patchConfig(cfg.home, (raw) => { raw.ui = { ...raw.ui, allowedHosts: [host] }; });
+    console.log(`允許 ${host} 了。接著跑：tailscale serve --bg ${cfg.ui.port}`);
+  },
+  async study(cfg) {
+    const release = acquireLock(cfg.home);
+    if (!release) throw new Error('有其他工作在跑，等它結束再試');
+    try { const m = await study(cfg, { force: true }); console.log(`讀完 ${m.files} 個檔案，找到 ${m.map.weaknesses.length} 個弱點`); } finally { release(); }
+  },
+  async experiment(cfg) { const r = await runOne(cfg, need(args[0])); console.log(`${r.outcome}：${r.reason || ''}`); },
 
   async run(cfg) { await runOnce(cfg); },
   stop(cfg) { fs.writeFileSync(cfg.stopFile, new Date().toISOString()); console.log('已停用。執行中的步驟會在一秒內中止。'); },
@@ -153,11 +214,6 @@ const commands = {
     console.log(`這週實驗：${experimentsThisWeek(cfg)} / ${cfg.limits.experimentsPerWeek}`);
     const stats = readJson(path.join(cfg.home, 'source-stats.json'), {});
     for (const [id, s] of Object.entries(stats).sort((a, b) => sourceWeight(b[1]) - sourceWeight(a[1]))) console.log(`  ${id}：採用 ${s.accepted}、淘汰 ${s.rejected}，權重 ${sourceWeight(s).toFixed(2)}`);
-  },
-  async schedule(cfg) {
-    if (args[0] === 'on') console.log(await install(cfg, Number(opt('hour') ?? 10)));
-    else if (args[0] === 'off') console.log(await uninstall());
-    else throw new Error('用 schedule on 或 schedule off');
   },
 };
 
