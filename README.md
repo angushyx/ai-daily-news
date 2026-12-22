@@ -73,6 +73,8 @@ npm run rsi -- auto on --hour 10
 npm run rsi -- help
 ```
 
+- **多個 agent：** 在 `config.json` 的 `agents` 登記名稱、能改的路徑和評測。沒有評測的 agent 只提案，不改程式。
+- **比新舊版：** `npm run rsi -- compare 舊.jsonl 新.jsonl`，兩邊各跑 3 次以上，看是真進步還是運氣。
 - **審核頁：** `http://127.0.0.1:4777/`，只有這台電腦打得開。
 - **手機：** 用 Tailscale。跑 `npm run rsi -- phone <你的Mac>.ts.net`，再跑 `tailscale serve --bg 4777`。
 - **資料：** 專案內容只存在 `~/.ai-forge-rsi`，不會寫進這個 repo。讀程式碼時，內容會經過你登入的 Claude Code。

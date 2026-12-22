@@ -3,6 +3,7 @@ import '../bootstrap.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { baseEnv, REQUIRED_FLAGS } from './claude.js';
+import { compareRuns, loadRuns, useExam } from './compare.js';
 import { autoConfigure } from './detect.js';
 import { experimentBlockers, loadConfig, patchConfig, REPO_ROOT, rsiHome } from './config.js';
 import { checkEvals, git } from './experiment.js';
@@ -38,6 +39,8 @@ const HELP = `用法：npm run rsi -- <指令>
   run                                   跑一輪
   study                                 重新通讀專案的程式碼
   experiment <id>                       只跑這一個提案
+  compare <舊.jsonl> <新.jsonl>         比新舊兩版的考試，看是真進步還是運氣
+          [--exam 名稱]                 這是封存考題，記一次使用，最多 3 次
   stop / resume                         立刻停用／恢復
 
 審核
@@ -159,6 +162,17 @@ const commands = {
     try { const m = await study(cfg, { force: true }); console.log(`讀完 ${m.files} 個檔案，找到 ${m.map.weaknesses.length} 個弱點`); } finally { release(); }
   },
   async experiment(cfg) { const r = await runOne(cfg, need(args[0])); console.log(`${r.outcome}：${r.reason || ''}`); },
+
+  compare(cfg) {
+    const [a, b] = args; need(a); need(b);
+    const [o, n] = [loadRuns(a), loadRuns(b)];
+    const exam = opt('exam');
+    if (exam) console.log(`封存考題「${exam}」還能再用 ${useExam(cfg.home, exam, o.items.keys())} 次`);
+    const r = compareRuns(o, n, cfg.compare);
+    console.log(`${{ pass: '可以收', fail: '不收', unsure: '說不準，先不收', broken: '不能比' }[r.verdict]}：${r.reason}`);
+    if (r.broken?.length) console.log(`改壞的題：${r.broken.slice(0, 20).join('、')}`);
+    process.exitCode = r.verdict === 'pass' ? 0 : 1;
+  },
 
   async run(cfg) { await runOnce(cfg); },
   stop(cfg) { fs.writeFileSync(cfg.stopFile, new Date().toISOString()); console.log('已停用。執行中的步驟會在一秒內中止。'); },

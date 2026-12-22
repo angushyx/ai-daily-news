@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { compareRuns, loadRuns, useExam } from '../src/rsi/compare.js';
 import { loadConfig, validate } from '../src/rsi/config.js';
 import { autoConfigure, detectFloating, detectTests } from '../src/rsi/detect.js';
 import { compareMetric, readScore } from '../src/rsi/evaluate.js';
@@ -541,6 +542,39 @@ test('benchmark：GPU 有人在用就排隊，不換模型', async () => {
   const s = sandbox(); const f = (n, c) => { const p = path.join(s.root, n); fs.writeFileSync(p, c); return p; }; const flag = path.join(s.root, 'swapped');
   const r = await exec([process.execPath, path.resolve('examples/lab/rsi-bench.mjs'), f('q.json', '{"baselineModel":"a/b","candidateModel":"c/d"}'), path.join(s.root, 'o.json')], { env: { ...process.env, LAB_BASE_URL: 'http://127.0.0.1:9/v1', LAB_SERVE_CMD: JSON.stringify(['touch', flag]), LAB_VRAM_CMD: '["echo","20480"]', LAB_GOLDEN: f('g.jsonl', '{"prompt":"a","expect":["b"]}') }, timeoutMs: 20000 });
   assert.equal(r.code, 75); assert.ok(!fs.existsSync(flag)); s.clean();
+});
+
+test('比新舊版：真進步才收，運氣、灌水、改壞都不收', () => {
+  const s = sandbox(); let k = 0;
+  const make = (hits, { runs = 3, comments = 200, wasted = 3, n = 150 } = {}) => { const f = path.join(s.root, `r${k++}.jsonl`); const l = []; for (let r = 0; r < runs; r++) { for (let i = 0; i < n; i++) l.push({ run: r, item: `q${i}`, hit: hits(i, r) ? 1 : 0 }); if (comments) l.push({ run: r, comments, wasted }); } fs.writeFileSync(f, l.map((x) => JSON.stringify(x)).join('\n')); return loadRuns(f); };
+  const base = make((i) => i < 30);
+  const v = (x, o) => compareRuns(base, x, o).verdict;
+  assert.equal(v(make((i) => i < 45)), 'pass');
+  assert.equal(v(make((i) => i < 30)), 'unsure', '沒變就是說不準，不是過關');
+  assert.equal(v(make((i, r) => i < 30 || (r === 0 && i < 36))), 'unsure', '只有一輪運氣好');
+  assert.equal(v(make((i) => i < 45, { comments: 340 })), 'fail', '靠多講');
+  assert.equal(v(make((i) => i < 45, { wasted: 6 })), 'fail', '白講變多');
+  assert.equal(v(make((i) => i >= 10 && i < 60)), 'fail', '改壞太多');
+  assert.equal(v(make((i) => i < 10)), 'fail');
+  assert.equal(v(make((i) => i < 45, { runs: 1 })), 'unsure');
+  assert.equal(v(make((i) => i < 45, { comments: 0 })), 'unsure', '缺留言數不能過');
+  assert.equal(v(make((i) => i < 45, { n: 149 })), 'broken');
+  assert.deepEqual([3, 3, 3].map(() => useExam(s.home, 'dec', base.items.keys())), [2, 1, 0]);
+  assert.throws(() => useExam(s.home, 'dec', base.items.keys()), /換新的/);
+  assert.throws(() => useExam(s.home, 'dec', ['x']), /內容變了/);
+  s.clean();
+});
+
+test('登記 agent：沒考題只提案，也只能改自己的檔案', async () => {
+  let s = sandbox({ agents: [{ name: 'reviewer', about: '審 PR', mayChange: ['src/**'], evals: ['recall'] }, { name: 'issue', about: '分析單', mayChange: ['issue/**'] }] });
+  s.think({ proposals: [proposal('GOOD', { agent: 'reviewer' }), proposal('B', { agent: 'issue' }), proposal('C', { agent: 'ghost' })] });
+  const r = await run(s);
+  assert.deepEqual(r.fresh.map((p) => p.status), ['ready', 'needs-eval', 'needs-approval']);
+  assert.equal(r.experiments[0].outcome, 'review'); assert.match(s.calls()[0].input, /登記過的 agent/); s.clean();
+  s = sandbox({ agents: [{ name: 'reviewer', mayChange: ['other/**'], evals: ['recall'] }] });
+  s.think({ proposals: [proposal('GOOD', { agent: 'reviewer' })] });
+  assert.match((await run(s)).experiments[0].reason, /超出這個 agent/); s.clean();
+  assert.throws(() => sandbox({ agents: [{ name: 'x', mayChange: ['a'], evals: ['nope'] }] }).load(), /不存在的評測/);
 });
 
 describe('rsi', { concurrency: 6 }, () => { for (const [name, fn] of cases) it(name, fn); });

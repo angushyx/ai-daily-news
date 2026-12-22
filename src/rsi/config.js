@@ -28,6 +28,8 @@ const DEFAULTS = {
   eval: { sandbox: 'macos', allowLocalPorts: [], link: [], passEnv: [], timeoutMinutes: 15, repeats: 3, confirm: true, evals: [] },
   hardware: {},
   watch: [],
+  agents: [], // 每個 agent 一筆：{ name, about, mayChange: [路徑], evals: [評測名稱] }
+  compare: {},
   lab: { enabled: false },
   notify: 'none',
   ui: { port: 4777, openOnNews: true, allowedHosts: [] },
@@ -90,6 +92,13 @@ export function validate(cfg) {
       if (!(e.minDelta > 0)) bad(`${e.name}.minDelta 要大於 0`);
       if (!e.json && !e.regex) bad(`${e.name} 要設 json 或 regex 來取分數`);
     }
+  }
+  const agents = new Set();
+  for (const a of cfg.agents) {
+    if (!a.name || agents.has(a.name)) bad(`agent 名稱缺漏或重複：${a.name}`);
+    agents.add(a.name);
+    if (!Array.isArray(a.mayChange) || !a.mayChange.length) bad(`${a.name}.mayChange 要列出可以改的路徑`);
+    for (const e of a.evals || []) if (!names.has(e)) bad(`${a.name} 用到不存在的評測：${e}`);
   }
   for (const w of cfg.watch) if (!w.package || !w.repo) bad('watch 每一項都要有 package 和 repo');
   if (!Array.isArray(cfg.ui.allowedHosts) || cfg.ui.allowedHosts.some((h) => !/^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(h))) bad('ui.allowedHosts 只接受 Tailscale 的 .ts.net 名稱');

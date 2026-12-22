@@ -26,7 +26,7 @@ const SCHEMA = {
         properties: {
           title: { type: 'string' },
           plain: { type: 'object', required: ['what', 'gain', 'risk'], properties: { what: { type: 'string' }, gain: { type: 'string' }, risk: { type: 'string' } } },
-          kind: { enum: KINDS }, area: { type: 'string' },
+          kind: { enum: KINDS }, area: { type: 'string' }, agent: { type: 'string' },
           evidence: { type: 'array', items: { type: 'string' } },
           hypothesis: { type: 'string' }, change: { type: 'string' }, targetMetric: { type: 'string' }, failIf: { type: 'string' },
           runsOn: { type: 'array', items: { type: 'string' } },
@@ -114,6 +114,9 @@ function gate(cfg, input) {
   const metrics = new Set(cfg.eval.evals.filter((e) => e.type === 'metric' && !e.holdout).map((e) => e.name));
   const why = suspicion(p);
   if (why.length) return { ...p, status: 'needs-approval', why: `內容${why.join('、')}，要你看過才跑` };
+  const agent = cfg.agents.find((a) => a.name === p.agent);
+  if (p.agent && !agent) return { ...p, status: 'needs-approval', why: `沒有登記過叫「${p.agent}」的 agent` };
+  if (agent && p.kind !== 'lab' && !(agent.evals || []).includes(p.targetMetric)) return { ...p, status: 'needs-eval', why: `${agent.name} 還沒有能證明這件事的考題，先只提案` };
   if (!evidence.some((e) => e.tier <= 2)) return { ...p, status: 'needs-approval', why: '只有評論文章，沒有第一手來源' };
   if (cfg.research.enabled && p.kind !== 'lab' && p.codeRead === false) return { ...p, status: 'needs-approval', why: '還沒對到 ai-forge 的實際程式，做之前請多看一眼' };
   if (p.kind === 'lab') {
@@ -150,6 +153,7 @@ export async function propose(cfg, items, { ask = think, read, get, log = consol
     mapText(loadMap(cfg)),
     `# 可用的評測（targetMetric 只能從這裡選；都不合適就寫你需要的評測名稱）\n${metrics.map((m) => `- ${m.name}：${m.about || ''}（${m.better === 'higher' ? '越高越好' : '越低越好'}）`).join('\n') || '（還沒設定）'}`,
     `# 硬體（runsOn 只能用這些名稱，或 "any" 表示跟硬體無關）\n${JSON.stringify(cfg.hardware, null, 1)}`,
+    cfg.agents.length ? `# 登記過的 agent（提案跟哪個有關，就在 agent 填它的 name，而且只能改它的 mayChange；都無關就不要填）\n${cfg.agents.map((a) => JSON.stringify({ name: a.name, about: a.about, mayChange: a.mayChange, evals: a.evals || [] })).join('\n')}` : '',
     `# 不能碰的路徑\n${cfg.protectedPaths.join(', ')}`,
     `# 過去的教訓\n${lessonsText(cfg)}`,
     `# 已經在處理的提案，不要重複\n${open.map((p) => `- ${p.title}`).join('\n') || '（無）'}`,

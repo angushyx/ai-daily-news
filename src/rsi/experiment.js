@@ -41,7 +41,7 @@ ${cfg.approvedRules?.length ? `- 專案主人核准的規則：\n${cfg.approvedR
 }
 
 // 看實際 diff，不看模型怎麼說
-export async function inspectDiff(cfg, dir, base) {
+export async function inspectDiff(cfg, dir, base, mayChange = null) {
   const raw = (await git(dir, ['diff', '--cached', '--raw', '--no-renames', '-z', base])).out.split('\0').filter(Boolean);
   const files = [];
   for (let i = 0; i + 1 < raw.length; i += 2) files.push({ mode: raw[i].split(' ')[1], oldMode: raw[i].slice(1).split(' ')[0], file: raw[i + 1] });
@@ -52,6 +52,7 @@ export async function inspectDiff(cfg, dir, base) {
   if (files.length > cfg.limits.maxFiles) problems.push(`改了 ${files.length} 個檔案，超過上限`);
   if (lines > cfg.limits.maxDiffLines) problems.push(`改了 ${lines} 行，超過上限`);
   for (const f of files) {
+    if (mayChange && !matchAny(f.file, mayChange)) problems.push(`超出這個 agent 能改的範圍：${f.file}`);
     const hit = matchAny(f.file, cfg.protectedPaths);
     if (hit) problems.push(`碰到受保護的路徑：${f.file}`);
     if (f.mode === '120000' || f.mode === '160000') problems.push(`不允許 symlink 或 submodule：${f.file}`);
@@ -105,7 +106,7 @@ export async function runExperiment(cfg, p, { write = code, log = console.log, l
       return finish({ outcome: 'rejected', reason: '動到 git 內部檔案', summary });
     }
     await git(dirs.cand, ['add', '-A']);
-    const diff = await inspectDiff(cfg, dirs.cand, base);
+    const diff = await inspectDiff(cfg, dirs.cand, base, cfg.agents.find((a) => a.name === p.agent)?.mayChange);
     fs.writeFileSync(path.join(outDir, 'change.patch'), diff.patch, { mode: 0o600 });
     if (diff.problems.length) {
       const none = diff.files.length === 0;
