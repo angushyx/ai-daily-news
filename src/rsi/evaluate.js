@@ -17,6 +17,33 @@ export function readScore(e, out) {
   if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
   return Number.isFinite(Number(v)) ? Number(v) : null;
 }
+// 從測試輸出讀出過了幾個、哪些沒過。看不懂的格式回傳 passed: null
+export function readTests(r, cwd = '') {
+  const strip = (s) => [cwd, cwd && fs.existsSync(cwd) ? fs.realpathSync(cwd) : ''].filter(Boolean).sort((a, b) => b.length - a.length).reduce((t, d) => t.replaceAll(d, ''), s).trim();
+  const failed = new Set(); let passed = null;
+  for (const l of `${r.out}\n${r.err}`.replace(/\x1b\[[0-9;]*m/g, '').split('\n')) {
+    let m;
+    if ((m = l.match(/^\s*not ok \d+ - (.+?)(\s+# (?:TODO|SKIP).*)?$/i))) { if (!m[2]) failed.add(strip(m[1])); }
+    else if ((m = l.match(/^\s*[✖✕×]\s+(.+?)(?:\s+\([\d.]+ ?m?s\))?$/)) && !/^failing tests/.test(m[1])) failed.add(strip(m[1]));
+    else if ((m = l.match(/^FAILED (\S+)/))) failed.add(strip(m[1]));
+    if ((m = l.match(/^(?:# |ℹ )pass (\d+)$/)) || (m = l.match(/^\s*Tests:?\s.*?(\d+) passed/)) || (m = l.match(/^=.*?(\d+) passed/))) passed = Number(m[1]);
+  }
+  return { failed, passed };
+}
+// 只准跟基準一樣或更好：沒有新的失敗，通過的也沒變少
+export const noWorse = (b, c) => c.passed !== null && c.passed >= b.passed && [...c.failed].every((x) => b.failed.has(x));
+
+// 測試跑不起來時，用一句白話說缺什麼
+export function explainTests(r, t) {
+  const s = `${r.err}\n${r.out}`;
+  if (r.reason === 'timeout') return '跑太久，超過時間上限';
+  let m = s.match(/([\w./@-]+): (?:command )?not found/);
+  if (r.code === 127 || m) return `找不到測試工具${m ? ` ${m[1]}` : ''}，套件沒裝齊`;
+  if (t.passed !== null && t.failed.size) return `過了 ${t.passed} 個，${t.failed.size} 個沒過`;
+  if ((m = s.match(/Cannot find (?:module|package) '([^']+)'/))) return `少了 ${path.isAbsolute(m[1]) ? path.basename(m[1]) : m[1]}`;
+  if (/EPERM|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/.test(s)) return '測試要連網路或本機服務，沙箱裡不給連';
+  return '測試中途停了';
+}
 const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
 const variance = (a) => (a.length < 2 ? 0 : a.reduce((s, x) => s + (x - mean(a)) ** 2, 0) / (a.length - 1));
 
@@ -36,7 +63,7 @@ export function compareMetric(e, base, cand) {
 export async function evaluate(cfg, { baseDir, candDir, tmpRoot, targetMetric, allowUnproven = false, log = () => {} }) {
   const tmp = { base: path.join(tmpRoot, 'tmp-base'), cand: path.join(tmpRoot, 'tmp-cand') };
   for (const t of Object.values(tmp)) fs.mkdirSync(t, { recursive: true });
-  const run = (e, side) => runSandboxed(cfg, e.cmd, { cwd: side === 'base' ? baseDir : candDir, tmp: tmp[side], extraEnv: { RSI_EVAL: e.name } });
+  const run = (e, side) => runSandboxed(cfg, e.cmd, { cwd: side === 'base' ? baseDir : candDir, tmp: tmp[side], extraEnv: { RSI_EVAL: e.name }, dir: e.dir });
   const tail = (r) => (r.reason === 'timeout' ? '逾時' : (r.err || r.out).trim().split('\n').slice(-6).join('\n').slice(0, 800));
   const label = (e) => (e.holdout ? '保留評測' : e.name); // 保留評測的名稱和分數不外流到教訓裡
   const results = [];
@@ -46,10 +73,13 @@ export async function evaluate(cfg, { baseDir, candDir, tmpRoot, targetMetric, a
   for (const e of ordered.filter((x) => x.type === 'gate')) {
     log(`gate：${label(e)}`);
     const b = await run(e, 'base');
-    if (b.code !== 0 || b.reason) return { verdict: 'broken', reason: `基準版本自己就過不了 ${label(e)}`, detail: tail(b), results };
+    const known = e.tolerate && b.code !== 0 && !b.reason ? readTests(b, baseDir) : null; // 你採用時就知道有幾個在沙箱裡過不了
+    const skip = known && known.passed && known.failed.size;
+    if ((b.code !== 0 || b.reason) && !skip) return { verdict: 'broken', reason: `基準版本自己就過不了 ${label(e)}`, detail: tail(b), results };
     const c = await run(e, 'cand');
-    results.push({ name: label(e), type: 'gate', passed: c.code === 0 && !c.reason });
-    if (c.code !== 0 || c.reason) return fail(`沒過 ${label(e)}`, e.holdout ? '' : tail(c));
+    const ok = !c.reason && (skip ? noWorse(known, readTests(c, candDir)) : c.code === 0);
+    results.push({ name: label(e), type: 'gate', passed: ok });
+    if (!ok) return fail(`沒過 ${label(e)}`, e.holdout ? '' : tail(c));
   }
 
   const rounds = cfg.eval.confirm ? 2 : 1; // 第二輪是重跑確認，避免一次運氣好就過

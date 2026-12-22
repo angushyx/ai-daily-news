@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { patchConfig } from './config.js';
-import { freshBase, git } from './experiment.js';
+import { freshBase, git } from './git.js';
 
 export async function detectBranch(cfg, prefer = ['dev', 'develop', 'main', 'master']) {
   const ok = async (b) => (await git(cfg.projectPath, ['rev-parse', '--verify', '--quiet', `${b}^{commit}`], { allowFail: true })).code === 0;
@@ -49,7 +49,7 @@ export async function detectTests(cfg) {
   const found = [];
   const add = (dir, label, cmd) => {
     const where = dir === '.' ? '' : dir;
-    found.push({ name: `${label}${where ? ` (${where})` : ''}`, cmd: where ? ['sh', '-c', `cd "$0" && exec "$@"`, where, ...cmd] : cmd, dir });
+    found.push({ name: `${label}${where ? ` (${where})` : ''}`, cmd, dir });
   };
   for (const f of shallow.filter((x) => path.basename(x) === 'package.json')) {
     let pkg; try { pkg = JSON.parse(await show(f)); } catch { continue; }

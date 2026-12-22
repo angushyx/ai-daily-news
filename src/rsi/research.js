@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchText } from '../utils/http.js';
 import { inspect, think } from './claude.js';
-import { git } from './experiment.js';
+import { git } from './git.js';
 import { cleanText } from './sense.js';
 import { matchAny, now, readJson, writeJson } from './util.js';
 

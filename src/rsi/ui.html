@@ -21,6 +21,7 @@ code,pre{font:13px/1.55 ui-monospace,Menlo,monospace;background:var(--code);bord
 .add{color:var(--ok)}.del{color:var(--bad)}label{display:flex;gap:12px;align-items:center;min-height:44px}input[type=checkbox]{width:22px;height:22px;accent-color:var(--go)}
 ul{margin:0 0 10px;padding-left:1.2em}li{margin:0 0 6px;overflow-wrap:anywhere}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:10px;max-width:calc(100vw - 32px)}
+.pre{white-space:pre-line}
 </style></head><body><main id="app"><p class="mute">讀取中</p></main><div id="toast" role="status" hidden></div>
 <script nonce="{{NONCE}}">
 const TOKEN='{{TOKEN}}';const app=document.getElementById('app'),toast=document.getElementById('toast');
@@ -28,7 +29,7 @@ const TOKEN='{{TOKEN}}';const app=document.getElementById('app'),toast=document.
 const h=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a)){if(v===undefined||v===false||v===null)continue;if(n==='on')e.addEventListener('click',v);else if(n==='class')e.className=v;else e.setAttribute(n,v===true?'':v)}for(const c of k.flat(9))if(c!==null&&c!==undefined&&c!==false&&c!=='')e.append(c);return e};
 const link=(u,t)=>/^https:\/\//.test(u||'')?h('a',{href:u,target:'_blank',rel:'noopener noreferrer'},t):t;
 const when=s=>s?new Date(s).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
-let S=null,last='',busy=false,openIds=new Set(),declining=null,diffs={},picks=new Set(),tt;
+let S=null,last='',busy=false,openIds=new Set(),declining=null,diffs={},picks=new Set(),picked=false,tt;
 const say=m=>{toast.textContent=m;toast.hidden=false;clearTimeout(tt);tt=setTimeout(()=>toast.hidden=true,5000)};
 async function api(p,o){const r=await fetch(p,{...o,headers:{'x-rsi-token':TOKEN,...(o?{'content-type':'application/json'}:{})}});const j=await r.json();if(!r.ok)throw Error(j.error||'連不上你的 Mac');return j}
 async function act(action,d={}){if(busy)return;busy=true;draw();try{say((await api('/api/act',{method:'POST',body:JSON.stringify({action,...d})})).message);declining=null}catch(e){say(e.message)}busy=false;setTimeout(load,action==='execute'||action==='run'?700:0)}
@@ -54,8 +55,14 @@ function card(p){const pl=p.plain||{};const head=[h('h3',{},p.title)];
  return h('article',{class:'card'},head,flag?h('p',{class:'note'},p.why):null,p.detail&&p.status==='eval-broken'?h('pre',{},p.detail):null,dl(['改什麼',pl.what],['好處',pl.gain],['風險',pl.risk]),
   h('p',{class:'mute'},[p.sourceRead?SUP[p.supported]||'讀過原文':'還沒讀到原文',p.codeRead?'已對照程式碼':'還沒對到程式碼'].join('，')+'。'),sources(p),research(p),
   declining===p.id?why(p,'decline'):[h('div',{class:'row'},p.status==='queued'?h('p',{class:'mute'},'排隊等實驗機'):p.proof==='blocked'?null:B('執行',()=>act('execute',{id:p.id}),'go'),B('不要',()=>{declining=p.id;draw()})),h('p',{class:'mute'},PROOF[p.proof](p)+(p.proof==='blocked'?'。':'。只動本機分支，不會 merge 或 push。'))])}
-function setup(){if(S.evals.some(e=>e.type==='gate'))return null;return h('section',{},h('h2',{},'設定一次就好'),h('div',{class:'card'},h('h3',{},`用 ${S.project} 現有的測試把關`),h('p',{},'選好之後，每個改動都要先通過測試才會給你看。測試在沒有網路的沙箱裡跑。'),S.testNote?h('p',{class:'note'},S.testNote):null,
-  S.tests&&S.tests.length?[S.tests.map((t,i)=>{const c=h('input',{type:'checkbox',checked:picks.has(i)});c.addEventListener('change',()=>c.checked?picks.add(i):picks.delete(i));return h('label',{},c,t)}),h('div',{class:'row'},B(busy?'試跑中':'試跑並採用',()=>act('useTests',{picks:[...picks]}),'go'))]:h('div',{class:'row'},B('找現有的測試',()=>act('findTests'),'go'))))}
+const testNote=()=>S.testNote?h('div',{class:S.testNote.ok?'card pre':'note'},S.testNote.text,S.testNote.raw?more('testraw','完整輸出',h('pre',{},S.testNote.raw)):null):null;
+function setup(){if(S.evals.some(e=>e.type==='gate'))return S.testNote?h('section',{},h('h2',{},'測試'),testNote()):null;if(S.running)return null;
+ if(S.tests&&!picked){picked=true;S.tests.forEach((t,i)=>picks.add(i))}
+ const need=S.deps&&S.deps.length,n=need?S.deps.reduce((a,d)=>a+d.count,0):0,others=need?[...new Set(S.deps.flatMap(d=>d.others))]:[];
+ return h('section',{},h('h2',{},'設定一次就好'),h('div',{class:'card'},h('h3',{},`用 ${S.project} 現有的測試把關`),h('p',{},'選好之後，每個改動都要先通過測試才會給你看。測試在沒有網路的沙箱裡跑。沒設定也能先看提案，只是執行時不會跑測試。'),testNote(),
+  S.tests&&S.tests.length?[S.tests.map((t,i)=>{const c=h('input',{type:'checkbox',checked:picks.has(i)});c.addEventListener('change',()=>c.checked?picks.add(i):picks.delete(i));return h('label',{},c,t)}),
+   need?h('p',{class:'mute'},`要先下載 ${n} 個測試用的套件，照專案的 package-lock.json。它們只放在 ~/.ai-forge-rsi，不會動你的 ${S.project} 資料夾，也不會執行套件的安裝程式。清單以後有變，會照同樣方式更新。${others.length?`有些套件不在 npm 官方，來自 ${others.join('、')}。`:''}`):null,
+   h('div',{class:'row'},B(need?'下載套件並試跑':'試跑並採用',()=>act('useTests',{picks:[...picks],install:!!need}),'go'))]:h('div',{class:'row'},B('找現有的測試',()=>{picked=false;picks.clear();act('findTests')},'go'))))}
 function draw(){if(!S)return;const s=S,l=s.lastRun,y=scrollY;const rev=s.proposals.filter(p=>p.status==='review'||p.status==='running'),fresh=s.proposals.filter(p=>!rev.includes(p)&&!['queued','needs-setup'].includes(p.status)),wait=s.proposals.filter(p=>['queued','needs-setup'].includes(p.status));
  const status=s.stopped?'目前停用中':s.running?(s.progress?s.progress.text:'正在跑'):!l?'還沒跑過第一輪':l.error?`${when(l.startedAt)} 那輪沒跑完：${l.error}`:l.finishedAt?`上次 ${when(l.finishedAt)} 跑完，看了 ${l.items??0} 則新消息，提了 ${l.fresh??0} 個${l.dropped?`，自己淘汰 ${l.dropped} 個`:''}`:`${when(l.startedAt)} 那輪中斷了`;
  app.replaceChildren(...[h('h1',{},rev.length?`${rev.length} 個結果等你看`:fresh.length?`${fresh.length} 個提案等你決定`:'現在沒有要你決定的事'),h('p',{class:'mute'},`${s.project}（${s.branch}）。${status}。`),

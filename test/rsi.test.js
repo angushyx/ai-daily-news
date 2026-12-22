@@ -7,8 +7,9 @@ import { describe, it } from 'node:test';
 import { compareRuns, loadRuns, useExam } from '../src/rsi/compare.js';
 import { loadConfig, validate } from '../src/rsi/config.js';
 import { autoConfigure, detectFloating, detectTests } from '../src/rsi/detect.js';
-import { compareMetric, readScore } from '../src/rsi/evaluate.js';
-import { checkEvals, freshBase, runExperiment } from '../src/rsi/experiment.js';
+import { compareMetric, explainTests, noWorse, readScore, readTests } from '../src/rsi/evaluate.js';
+import { checkEvals, runExperiment } from '../src/rsi/experiment.js';
+import { freshBase } from '../src/rsi/git.js';
 import { judgeLab } from '../src/rsi/lab.js';
 import { distill, loadRules, record, setRule } from '../src/rsi/learn.js';
 import { acquireLock, recoverRunning, runOne, runOnce } from '../src/rsi/loop.js';
@@ -510,16 +511,69 @@ test('審核頁：執行、不要、收下、退回', async () => {
   await w.close(); s.clean();
 });
 
+const settle = async (w) => { for (let i = 0; i < 400; i++) { const st = JSON.parse((await w.req('GET', '/api/state', { headers: { 'x-rsi-token': w.token } })).body); if (!st.running) return st; await new Promise((r) => setTimeout(r, 50)); } throw new Error('一直沒做完'); };
 test('審核頁：勾選的測試先試跑，跑得過才採用', async () => {
   const s = sandbox({ mode: 'propose' }); setCfg(s, (c) => { c.eval.evals = []; });
-  add(s.repo, { 'package.json': '{"scripts":{"test":"node evals/unit.mjs"}}', 'bad/package.json': '{"scripts":{"test":"exit 1"}}' });
+  add(s.repo, { 'package.json': '{"scripts":{"test":"node evals/unit.mjs"}}', 'bad/package.json': '{"scripts":{"test":"tsxx --test"}}' });
   const w = await web(s);
-  assert.equal((await w.act({ action: 'useTests', picks: [0] })).code, 409, '要先找過');
-  assert.equal((await w.act({ action: 'findTests' })).code, 200);
-  assert.equal((await w.act({ action: 'useTests', picks: [0, 9] })).code, 409);
-  assert.match((await w.act({ action: 'useTests', picks: [0, 1] })).body, /1 個測試設好了，1 個/);
-  assert.equal(s.load().eval.evals.length, 1);
-  await w.close(); s.clean();
+  try {
+    assert.equal((await w.act({ action: 'useTests', picks: [0] })).code, 409, '要先找過');
+    assert.equal((await w.act({ action: 'findTests' })).code, 200);
+    assert.equal((await w.act({ action: 'useTests', picks: [0, 9] })).code, 409);
+    assert.equal((await w.act({ action: 'useTests', picks: [0, 1] })).code, 200);
+    const st = await settle(w);
+    assert.match(st.testNote.text, /npm test：設好了，全部通過/); assert.match(st.testNote.text, /npm test \(bad\)：還不能用，找不到測試工具 tsxx，套件沒裝齊/);
+    assert.doesNotMatch(st.testNote.text, /npm error/); assert.match(st.testNote.raw, /tsxx/);
+    assert.equal(s.load().eval.evals.length, 1);
+  } finally { await w.close(); }
+  s.clean();
+});
+
+// 跟 npm workspace 專案一樣：api 引用內部套件 kit，kit 要先 build；checkout 裡沒有 node_modules
+const workspace = (s) => {
+  add(s.repo, {
+    'package.json': '{"name":"root","private":true,"workspaces":["api","packages/*"]}', '.gitignore': 'node_modules\ndist\n',
+    'packages/kit/package.json': '{"name":"@x/kit","version":"1.0.0","type":"module","exports":"./dist/index.js","scripts":{"build":"mkdir -p dist && cp src/index.js dist/index.js","postinstall":"touch /tmp/rsi-should-not-run"}}',
+    'packages/kit/src/index.js': 'export const two = 2;\n',
+    'api/package.json': '{"name":"api","version":"1.0.0","type":"module","dependencies":{"@x/kit":"*"},"scripts":{"test":"node --test a.test.js"}}',
+    'api/a.test.js': "import test from 'node:test';\nimport net from 'node:net';\nimport assert from 'node:assert';\nimport { two } from '@x/kit';\nfor (let i = 0; i < 5; i++) test('kit ' + i, () => assert.equal(two, 2));\ntest('要連外面', async () => { throw new Error('ECONNREFUSED'); });\n",
+  });
+  execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--offline'], { cwd: s.repo, stdio: 'ignore' });
+  add(s.repo, {});
+};
+test('測試環境：自己裝套件、先 build 內部套件，不動你的資料夾', async () => {
+  const s = sandbox({ mode: 'propose' }); setCfg(s, (c) => { c.eval.evals = []; }); fs.rmSync('/tmp/rsi-should-not-run', { force: true });
+  workspace(s); const w = await web(s);
+  try {
+    assert.equal((await w.act({ action: 'findTests' })).code, 200);
+    assert.equal((await w.act({ action: 'useTests', picks: [0] })).code, 409, '要先同意下載');
+    assert.equal((await w.act({ action: 'useTests', picks: [0], install: true })).code, 200);
+    const st = await settle(w);
+    assert.match(st.testNote.text, /設好了。過了 5 個，1 個沒過/, st.testNote.raw);
+    const cfg = s.load(); assert.deepEqual([cfg.eval.installDeps, cfg.eval.evals[0].tolerate, cfg.eval.evals[0].dir], [true, true, 'api']);
+    assert.ok(!fs.existsSync(path.join(s.repo, 'node_modules')), '你的資料夾沒被動到'); assert.ok(!fs.existsSync('/tmp/rsi-should-not-run'), '不執行套件的 script');
+    assert.equal(g(s.repo, 'status', '--porcelain'), '');
+  } finally { await w.close(); }
+  // 之後的提案：改壞內部套件要抓得到，沒改壞的要過，本來就失敗的不算在它頭上
+  const go = async (id, text, file = 'packages/kit/src/index.js') => {
+    seed(s, 'GOOD', { id });
+    return runOne(s.load(), id, { log: quiet, deps: { experiment: { write: async (_, { cwd }) => { fs.writeFileSync(path.join(cwd, file), text); return '改好了'; } } } });
+  };
+  setCfg(s, (c) => { c.protectedPaths = []; });
+  assert.equal((await go('ok', 'export const two = 1 + 1;\n')).outcome, 'review');
+  const bad = await go('bad', 'export const two = 3;\n'); assert.equal(bad.outcome, 'rejected', bad.reason);
+  const dep = await go('dep', '{"name":"api","version":"1.0.1","type":"module","dependencies":{"@x/kit":"*"},"scripts":{"test":"true"}}', 'api/package.json');
+  assert.equal(dep.proof, 'none'); assert.match(dep.reason, /動到套件清單/);
+  assert.deepEqual(fs.readdirSync(path.join(s.home, 't')), []); s.clean();
+});
+test('讀測試結果：TAP、spec、pytest，跟基準比', () => {
+  const r = (out, code = 1) => ({ out, err: '', code });
+  const tap = readTests(r('not ok 1 - /w/a/x.test.ts\n    not ok 2 - 登入\n    not ok 3 - later # TODO\n# pass 8\n# fail 2\n'), '/w/a');
+  assert.deepEqual([tap.passed, [...tap.failed]], [8, ['/x.test.ts', '登入']]);
+  const spec = readTests(r('  ✖ 登入 (1.2ms)\nℹ pass 9\n✖ failing tests:\n')); assert.deepEqual([spec.passed, [...spec.failed]], [9, ['登入']]);
+  const py = readTests(r('FAILED tests/test_a.py::test_b - boom\n=== 1 failed, 7 passed in 0.1s ===')); assert.deepEqual([py.passed, [...py.failed]], [7, ['tests/test_a.py::test_b']]);
+  assert.ok(noWorse(tap, tap)); assert.ok(!noWorse(tap, { passed: 7, failed: new Set() }), '刪測試不能過'); assert.ok(!noWorse(tap, { passed: 9, failed: new Set(['新的']) })); assert.ok(!noWorse(tap, { passed: null, failed: new Set() }));
+  assert.match(explainTests(r("Error: Cannot find module '/w/node_modules/typescript/bin/tsc'"), { passed: null, failed: new Set() }), /少了 tsc/);
 });
 
 test('指令 watch：同一套件多台機器各記各的', async () => {

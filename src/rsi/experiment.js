@@ -2,27 +2,12 @@
 // 不 merge、不 push、不部署。
 import fs from 'node:fs';
 import path from 'node:path';
-import { baseEnv, code } from './claude.js';
-import { compareMetric, evaluate, readScore } from './evaluate.js';
+import { code } from './claude.js';
+import { buildNeeded, depsFor, installDeps, placeDeps } from './deps.js';
+import { compareMetric, evaluate, explainTests, readScore, readTests } from './evaluate.js';
+import { git } from './git.js';
 import { runSandboxed } from './sandbox.js';
-import { exec, matchAny } from './util.js';
-
-const GIT_SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', '-c', 'protocol.allow=never'];
-export async function git(cwd, args, { allowFail = false } = {}) {
-  const r = await exec(['git', '-C', cwd, ...GIT_SAFE, ...args], { env: { ...baseEnv(), GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 120000, maxBytes: 2e7 });
-  if (r.code !== 0 && !allowFail) throw new Error(`git ${args[0]} 失敗：${r.err.slice(0, 300)}`);
-  return r;
-}
-
-// 你的本機分支常常落後遠端。先抓遠端的新版，本機沒有自己的 commit 時就改讀 origin 那份。只更新 origin 的紀錄，不動你的分支和檔案；連不上就照舊。
-export async function freshBase(cfg) {
-  const name = cfg.baseBranch.replace(/^origin\//, '');
-  const remote = `origin/${name}`;
-  await exec(['git', '-C', cfg.projectPath, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
-    'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', 'origin', name], { env: { ...baseEnv(['SSH_AUTH_SOCK']), GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 60000 });
-  const r = await git(cfg.projectPath, ['merge-base', '--is-ancestor', cfg.baseBranch, remote], { allowFail: true });
-  return r.code === 0 ? remote : cfg.baseBranch;
-}
+import { matchAny } from './util.js';
 
 // 給寫程式的模型看的只有提案欄位，沒有新聞原文、網址或保留評測
 export function coderPrompt(cfg, p) {
@@ -73,6 +58,19 @@ export async function inspectDiff(cfg, dir, base, mayChange = null) {
   if (/^\+.*(-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|sk-(ant|proj)-[\w-]{20,}|gh[pousr]_\w{30,})/m.test(patch)) problems.push('diff 裡有像金鑰的內容');
   return { files: files.map((f) => f.file), lines, problems, patch };
 }
+
+// 測試前把環境準備好：套件、要先 build 的內部套件。沒有 package-lock.json 的專案照舊用連結
+async function prepare(cfg, dir, tmp, log = () => {}) {
+  const dirs = [...new Set(cfg.eval.evals.map((e) => e.dir || '.'))];
+  const deps = cfg.eval.installDeps ? await depsFor(cfg, dirs) : [];
+  for (const d of deps) await installDeps(cfg, d, { log });
+  await placeDeps(cfg, deps, dir);
+  const undo = link(cfg, dir);
+  if (deps.length) await buildNeeded(cfg, deps, dirs, dir, tmp);
+  return undo;
+}
+// macOS 的 unix socket 路徑不能超過 104 個字，所以暫存目錄要短
+function shortTmp(cfg) { const p = path.join(cfg.home, 't'); fs.mkdirSync(p, { recursive: true, mode: 0o700 }); return fs.mkdtempSync(`${p}/`); }
 
 function link(cfg, dir) {
   const made = [];
@@ -131,11 +129,17 @@ export async function runExperiment(cfg, p, { write = code, log = console.log, l
       keepBranch = true;
       return finish({ outcome: 'review', proof: 'none', commit, reason: '改好了，但還沒有測試可以跑，只確認過改動範圍', results: [], summary, files: diff.files, lines: diff.lines });
     }
-    const unlink = [link(cfg, dirs.base), link(cfg, dirs.cand)];
+    if (cfg.eval.installDeps && diff.files.some((f) => /(^|\/)(package(-lock)?\.json|\.npmrc)$/.test(f))) {
+      keepBranch = true;
+      return finish({ outcome: 'review', proof: 'none', commit, reason: '改好了，但它動到套件清單，所以沒有跑測試。收下之前請自己跑一次', results: [], summary, files: diff.files, lines: diff.lines });
+    }
+    const tmpRoot = shortTmp(cfg);
+    const unlink = [];
     let ev;
     try {
-      ev = await evaluate(cfg, { baseDir: dirs.base, candDir: dirs.cand, tmpRoot: work, targetMetric: p.targetMetric, allowUnproven: level === 'gates', log: (m) => log(`[eval] ${m}`) });
-    } finally { unlink.forEach((u) => u()); }
+      for (const d of [dirs.base, dirs.cand]) unlink.push(await prepare(cfg, d, tmpRoot, (m) => log(`[eval] ${m}`)));
+      ev = await evaluate(cfg, { baseDir: dirs.base, candDir: dirs.cand, tmpRoot, targetMetric: p.targetMetric, allowUnproven: level === 'gates', log: (m) => log(`[eval] ${m}`) });
+    } finally { unlink.forEach((u) => u()); fs.rmSync(tmpRoot, { recursive: true, force: true }); }
     const outcome = { pass: 'review', fail: 'rejected', broken: 'eval-broken' }[ev.verdict];
     keepBranch = outcome === 'review';
     return finish({ outcome, proof: ev.proof, commit, reason: ev.reason, detail: ev.detail, results: ev.results, summary, files: diff.files, lines: diff.lines });
@@ -148,27 +152,36 @@ export async function runExperiment(cfg, p, { write = code, log = console.log, l
 }
 
 // A/A 測試：同一個版本跟自己比。用來確認評測跑得起來，而且門檻大於雜訊。
-export async function checkEvals(cfg) {
+export async function checkEvals(cfg, { log = () => {} } = {}) {
   const work = path.join(cfg.home, 'worktrees', `aa-${process.pid}`);
   const dir = path.join(work, 'base');
-  const tmp = path.join(work, 'tmp');
-  fs.mkdirSync(tmp, { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  const tmp = shortTmp(cfg);
   const rows = [];
   try {
     await git(cfg.projectPath, ['worktree', 'add', '--detach', dir, cfg.baseBranch]);
-    const unlink = link(cfg, dir);
+    const unlink = await prepare(cfg, dir, tmp, log);
     try {
       for (const e of cfg.eval.evals) {
         const s = [[], []];
         let err = null;
         const n = e.type === 'gate' ? 1 : (e.repeats || cfg.eval.repeats);
+        log(`試跑 ${e.name}`);
+        let some = null;
         for (let i = 0; i < n * (e.type === 'gate' ? 1 : 2) && !err; i++) {
-          const r = await runSandboxed(cfg, e.cmd, { cwd: dir, tmp, extraEnv: { RSI_EVAL: e.name } });
+          const r = await runSandboxed(cfg, e.cmd, { cwd: dir, tmp, extraEnv: { RSI_EVAL: e.name }, dir: e.dir });
+          if (e.type === 'gate' && (r.code !== 0 || r.reason)) {
+            const t = readTests(r, dir);
+            // 大多數都過，就採用，之後只看有沒有新的失敗
+            some = { text: explainTests(r, t), raw: (r.err.trim() ? `${r.out.trim().slice(-3000)}\n${r.err.trim().slice(-1500)}` : r.out.trim().slice(-4500)), tolerate: !r.reason && t.passed > 0 && t.failed.size > 0 && t.passed >= t.failed.size * 4, passed: t.passed, failed: [...t.failed] };
+            err = some.text; break;
+          }
           const v = e.type === 'gate' ? 0 : readScore(e, r.out);
           if (r.code !== 0 || r.reason || v === null) err = r.reason || (r.code !== 0 ? `exit ${r.code}：${(r.err || r.out).trim().slice(-300)}` : '讀不到分數');
           else s[i % 2].push(v);
         }
-        if (err) rows.push({ name: e.name, ok: false, text: err });
+        if (some) rows.push({ name: e.name, ok: some.tolerate, ...some });
+        else if (err) rows.push({ name: e.name, ok: false, text: err });
         else if (e.type === 'gate') rows.push({ name: e.name, ok: true, text: '通過' });
         else {
           const m = compareMetric(e, s[0], s[1]);
@@ -179,7 +192,7 @@ export async function checkEvals(cfg) {
     } finally { unlink(); }
   } finally {
     await git(cfg.projectPath, ['worktree', 'remove', '--force', dir], { allowFail: true });
-    fs.rmSync(work, { recursive: true, force: true });
+    for (const d of [work, tmp]) fs.rmSync(d, { recursive: true, force: true });
     await git(cfg.projectPath, ['worktree', 'prune'], { allowFail: true });
   }
   return rows;

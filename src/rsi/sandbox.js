@@ -14,6 +14,8 @@ export function macProfile({ cwd, tmp, allowLocalPorts = [], home = os.homedir()
     .map((d) => path.join(home, d));
   return ['(version 1)', '(allow default)', '(deny network*)',
     ...allowLocalPorts.map((p) => `(allow network-outbound (remote ip "localhost:${Number(p)}"))`),
+    // tsx 這類工具用暫存目錄裡的 unix socket 溝通。只開這個目錄，本機的其他服務還是連不到
+    `(allow network-bind (local unix-socket (subpath ${q(real(tmp))})))`, `(allow network-outbound (remote unix-socket (subpath ${q(real(tmp))})))`,
     '(deny file-write*)',
     `(allow file-write* (subpath ${q(real(cwd))}) (subpath ${q(real(tmp))}) (literal "/dev/null") (literal "/dev/tty") (literal "/dev/stdout") (literal "/dev/stderr"))`,
     `(deny file-read* ${[...secrets, ...denyRead].map((d) => `(subpath ${q(real(d))})`).join(' ')})`,
@@ -35,8 +37,9 @@ export function wrap(cfg, argv, { cwd, tmp }) {
   return argv;
 }
 
-export async function runSandboxed(cfg, argv, { cwd, tmp, extraEnv = {} }) {
-  const r = await exec(wrap(cfg, argv, { cwd, tmp }), {
+export async function runSandboxed(cfg, argv, { cwd, tmp, extraEnv = {}, dir = '.' }) {
+  const inner = dir === '.' ? argv : ['sh', '-c', 'cd "$0" && exec "$@"', dir, ...argv];
+  const r = await exec(wrap(cfg, inner, { cwd, tmp }), {
     cwd, env: { ...baseEnv(cfg.eval.passEnv), TMPDIR: tmp, CI: '1', ...extraEnv }, timeoutMs: cfg.eval.timeoutMinutes * 60000, stopFile: cfg.stopFile,
   });
   if (r.reason === 'stopped') throw new StopError('收到停止指令');

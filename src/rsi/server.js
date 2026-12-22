@@ -7,14 +7,16 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, patchConfig } from './config.js';
+import { depsFor } from './deps.js';
 import { detectTests, linksFor } from './detect.js';
-import { checkEvals, git } from './experiment.js';
+import { checkEvals } from './experiment.js';
+import { freshBase, git } from './git.js';
 import { loadRules, record, setRule } from './learn.js';
-import { isLocked, proofLevel, recoverRunning } from './loop.js';
+import { acquireLock, isLocked, proofLevel, recoverRunning } from './loop.js';
 import { loadBacklog, updateProposal } from './propose.js';
 import { groupAlerts } from './report.js';
 import { loadMap } from './research.js';
-import { now, readJson } from './util.js';
+import { now, readJson, StopError, writeJson } from './util.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DECLINE = ['現在不需要', '做法不對', '風險太高', '已經有了'];
@@ -51,6 +53,15 @@ export function createServer(home, { spawnJob } = {}) {
   });
   let tests = null;
   let testNote = null;
+  let deps = [];
+  // 要跑一陣子的工作：先回應頁面，做完再更新。用同一個鎖，所以不會跟每天那一輪撞在一起，也可以按中止
+  const job = (cfg, fn) => {
+    const release = acquireLock(home);
+    if (!release) throw new Error('有工作在跑，等它結束再按');
+    const say = (text) => writeJson(path.join(home, 'progress.json'), { text, at: now() });
+    say('準備中'); testNote = null;
+    fn(say).catch((e) => { testNote = { text: e instanceof StopError ? '你中止了，還沒有設定' : e.message, raw: e.raw }; }).finally(release);
+  };
 
   const find = (cfg, id, statuses) => {
     const p = loadBacklog(cfg).find((x) => x.id === id);
@@ -100,28 +111,41 @@ export function createServer(home, { spawnJob } = {}) {
     },
     resume(cfg) { fs.rmSync(cfg.stopFile, { force: true }); return '已恢復'; },
     rule(cfg, { id, ok }) { setRule(cfg, id, ok === true ? 'active' : 'dropped'); return ok === true ? '規則生效了' : '不採用'; },
-    async findTests(cfg) { tests = await detectTests(cfg); testNote = tests.length ? null : '沒找到現成的測試指令'; return tests.length ? `找到 ${tests.length} 個` : testNote; },
+    async findTests(cfg) {
+      cfg.baseBranch = await freshBase(cfg);
+      tests = await detectTests(cfg);
+      deps = (await depsFor(cfg, tests.map((t) => t.dir))).filter((d) => !d.ready);
+      testNote = tests.length ? null : { text: '沒找到現成的測試指令' };
+      return tests.length ? `找到 ${tests.length} 個` : testNote.text;
+    },
     // 勾選的測試先在沙箱裡對現在的版本跑一次，過了才設成關卡
-    async useTests(cfg, { picks }) {
+    useTests(cfg, { picks, install }) {
       idle(cfg);
       if (!tests || !Array.isArray(picks) || !picks.length || !picks.every((i) => Number.isInteger(i) && tests[i])) throw new Error('請先勾選測試');
       const chosen = [...new Set(picks)].map((i) => tests[i]);
-      const evals = chosen.map(({ name, cmd }) => ({ name, type: 'gate', cmd }));
-      const links = linksFor(cfg, chosen.map((t) => t.dir));
-      const trial = { ...cfg, eval: { ...cfg.eval, evals, link: [...new Set([...cfg.eval.link, ...links])] } };
-      const rows = await checkEvals(trial);
-      const good = evals.filter((e) => rows.find((r) => r.name === e.name)?.ok);
-      const bad = rows.filter((r) => !r.ok);
-      testNote = bad.map((r) => `${r.name} 沒過：${r.text}`).join('\n').slice(0, 1200) || null;
-      if (good.length) {
-        patchConfig(home, (raw) => {
-          raw.eval ||= {};
-          raw.eval.evals = [...(raw.eval.evals || []).filter((e) => !good.some((g) => g.name === e.name)), ...good];
-          raw.eval.link = trial.eval.link;
-        });
-        tests = null;
-      }
-      return good.length ? `${good.length} 個測試設好了${bad.length ? `，${bad.length} 個在沙箱裡跑不過` : ''}` : '這些測試在沙箱裡跑不過，先沒有採用';
+      if (deps.length && install !== true) throw new Error('要先同意下載套件');
+      job(cfg, async (say) => {
+        cfg.baseBranch = await freshBase(cfg);
+        const evals = chosen.map(({ name, cmd, dir }) => ({ name, type: 'gate', cmd, dir }));
+        const npm = (await depsFor(cfg, chosen.map((t) => t.dir))).length > 0;
+        const links = [...cfg.eval.link, ...linksFor(cfg, chosen.map((t) => t.dir))].filter((l) => !npm || path.basename(l) !== 'node_modules');
+        const trial = { ...cfg, eval: { ...cfg.eval, evals, installDeps: npm, link: [...new Set(links)] } };
+        const rows = await checkEvals(trial, { log: say });
+        deps = [];
+        const row = (e) => rows.find((r) => r.name === e.name);
+        const good = evals.filter((e) => row(e)?.ok).map((e) => (row(e).tolerate ? { ...e, tolerate: true } : e));
+        if (good.length) {
+          patchConfig(home, (raw) => {
+            raw.eval ||= {};
+            raw.eval.evals = [...(raw.eval.evals || []).filter((e) => !good.some((g) => g.name === e.name)), ...good];
+            raw.eval.link = trial.eval.link; raw.eval.installDeps = npm;
+          });
+          tests = null;
+        }
+        const text = rows.map((r) => (!r.ok ? `${r.name}：還不能用，${r.text}。` : r.tolerate ? `${r.name}：設好了。${r.text}，那幾個在沙箱裡本來就過不了，之後只看有沒有新的失敗。` : `${r.name}：設好了，全部通過。`)).join('\n');
+        testNote = { text, ok: rows.every((r) => r.ok), raw: rows.filter((r) => r.raw).map((r) => `# ${r.name}\n${r.failed?.length ? `沒過的：\n${r.failed.slice(0, 40).join('\n')}\n\n` : ''}${r.raw}`).join('\n\n').slice(0, 12000) || undefined };
+      });
+      return '開始試跑，可以離開這頁';
     },
   };
 
@@ -146,7 +170,7 @@ export function createServer(home, { spawnJob } = {}) {
         return send(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` });
       }
       if (!same(req.headers['x-rsi-token'])) return json(res, 403, { error: '頁面過期了，請重新整理' });
-      if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, publicState(cfg, { tests: tests && tests.map((t) => t.name), testNote }));
+      if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, publicState(cfg, { tests: tests && tests.map((t) => t.name), testNote, deps: deps.map((d) => ({ count: d.count, others: d.others })) }));
       if (req.method === 'GET' && url.pathname === '/api/diff') {
         const p = find(cfg, url.searchParams.get('id'));
         const f = path.join(cfg.home, 'experiments', p.id, 'change.patch');
