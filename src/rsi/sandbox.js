@@ -11,25 +11,27 @@ const q = (p) => `"${String(p).replace(/(["\\])/g, '\\$1')}"`;
 const SHIM = fileURLToPath(new URL('./loopback.cjs', import.meta.url));
 const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 
-// 這台電腦上現在有誰開著 port。看不到就丟錯，寧可不開放本機連線
-export function parseListening(text) {
-  const ports = new Set();
-  for (const l of text.split('\n')) {
-    const c = l.trim().split(/\s+/);
-    if (!/^(tcp|udp)/.test(c[0]) || (c[0].startsWith('tcp') && !c.includes('LISTEN'))) continue;
-    const m = c[3]?.match(/[.:](\d+)$/);
-    if (m) ports.add(Number(m[1]));
-  }
-  return [...ports];
-}
-async function listening(bin = '/usr/sbin/netstat') {
+// 先替測試挑一段沒人用的 port，規則只放行這一段。「全部放行再扣掉有人用的」在 macOS 26 擋不住。
+// 範圍避開系統自動分配的 49152 以上，跑到一半才啟動的服務不容易撞進來
+const POOL = 96;
+const free = (port) => new Promise((ok) => {
+  const s = net.createServer().once('error', () => ok(false));
+  s.listen({ port, host: '127.0.0.1', exclusive: true }, () => s.close(() => ok(true)));
+});
+const inUse = (port, host) => new Promise((ok) => {
+  const s = net.connect({ port, host, timeout: 500 });
+  const end = (v) => { s.destroy(); ok(v); };
+  s.once('connect', () => end(true)).once('error', () => end(false)).once('timeout', () => end(true));
+});
+export async function pickPorts(count = POOL, { avoid = [] } = {}) {
   const out = [];
-  for (const p of ['tcp', 'udp']) {
-    const r = await exec([bin, '-an', '-p', p], { env: baseEnv(), timeoutMs: 20000 });
-    if (r.code !== 0) throw new Error('查不到這台電腦開著哪些 port，先不跑測試');
-    out.push(r.out);
+  let port = 20000 + Math.floor(Math.random() * 20000);
+  for (let i = 0; i < 5000 && out.length < count; i++, port++) {
+    if (avoid.includes(port) || await inUse(port, '127.0.0.1') || await inUse(port, '::1') || !await free(port)) continue;
+    out.push(port);
   }
-  return parseListening(out.join('\n'));
+  if (out.length < count) throw new Error('挑不到夠多沒人用的 port，先不跑測試');
+  return out;
 }
 
 // 後面的規則蓋過前面的：先全開，再關網路、關寫入、關機密
@@ -37,9 +39,8 @@ export function macProfile({ cwd, tmp, allowLocalPorts = [], loopback = null, ho
   const secrets = ['.ssh', '.aws', '.config', '.kube', '.docker', '.gnupg', '.claude', '.claude.json', '.netrc', '.npmrc', '.git-credentials', '.zsh_history', '.bash_history', 'Library/Keychains', 'Library/Cookies', 'Library/Application Support', 'Library/Messages', 'Library/Mail', 'Documents', 'Downloads']
     .map((d) => path.join(home, d));
   return ['(version 1)', '(allow default)', '(deny network*)',
-    // 測試常常要自己開一個本機的伺服器再連過去。只開 localhost，而且擋掉這台電腦上已經有人在用的 port（資料庫、proxy、審核頁）
-    ...(loopback ? ['(allow network-bind (local ip "localhost:*"))', '(allow network-inbound (local ip "localhost:*"))', '(allow network-outbound (remote ip "localhost:*"))',
-      ...loopback.map((p) => `(deny network-outbound (remote ip "localhost:${Number(p)}"))`)] : []),
+    // 測試常常要自己開一個本機的伺服器再連過去。只開事先挑好的 port，其他本機服務（資料庫、proxy、審核頁）都連不到
+    ...(loopback || []).flatMap((p) => [`(allow network-bind (local ip "localhost:${Number(p)}"))`, `(allow network-inbound (local ip "localhost:${Number(p)}"))`, `(allow network-outbound (remote ip "localhost:${Number(p)}"))`]),
     ...allowLocalPorts.map((p) => `(allow network-outbound (remote ip "localhost:${Number(p)}"))`),
     // tsx 這類工具用暫存目錄裡的 unix socket 溝通。只開這個目錄，本機的其他服務還是連不到
     `(allow network-bind (local unix-socket (subpath ${q(real(tmp))})))`, `(allow network-outbound (remote unix-socket (subpath ${q(real(tmp))})))`,
@@ -51,11 +52,11 @@ export function macProfile({ cwd, tmp, allowLocalPorts = [], loopback = null, ho
   ].join('\n');
 }
 
-export function wrap(cfg, argv, { cwd, tmp, busy = null }) {
+export function wrap(cfg, argv, { cwd, tmp, ports = null }) {
   const e = cfg.eval;
   if (e.sandbox === 'macos') {
     const denyRead = [cfg.home, path.join(cfg.projectPath, '.env')];
-    return [e.sandboxBin || '/usr/bin/sandbox-exec', '-p', macProfile({ cwd, tmp, allowLocalPorts: e.allowLocalPorts, loopback: busy, denyRead }), ...argv];
+    return [e.sandboxBin || '/usr/bin/sandbox-exec', '-p', macProfile({ cwd, tmp, allowLocalPorts: e.allowLocalPorts, loopback: ports, denyRead }), ...argv];
   }
   if (e.sandbox === 'docker') {
     return ['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '512', '--memory', e.dockerMemory || '4g',
@@ -66,10 +67,10 @@ export function wrap(cfg, argv, { cwd, tmp, busy = null }) {
 
 export async function runSandboxed(cfg, argv, { cwd, tmp, extraEnv = {}, dir = '.', idleMs }) {
   const own = cfg.eval.sandbox === 'macos' && cfg.eval.loopback;
-  const busy = own ? [...new Set([...await listening(cfg.eval.netstatBin), cfg.ui.port])] : null;
+  const ports = own ? await pickPorts(POOL, { avoid: [cfg.ui.port] }) : null;
   const inner = dir === '.' ? argv : ['sh', '-c', 'cd "$0" && exec "$@"', dir, ...argv];
-  const r = await exec(wrap(cfg, inner, { cwd, tmp, busy }), {
-    cwd, env: { ...baseEnv(cfg.eval.passEnv), TMPDIR: tmp, CI: '1', ...(own ? { NODE_OPTIONS: `--require ${JSON.stringify(SHIM)}` } : {}), ...extraEnv }, timeoutMs: cfg.eval.timeoutMinutes * 60000, idleMs, stopFile: cfg.stopFile,
+  const r = await exec(wrap(cfg, inner, { cwd, tmp, ports }), {
+    cwd, env: { ...baseEnv(cfg.eval.passEnv), TMPDIR: tmp, CI: '1', ...(own ? { NODE_OPTIONS: `--require ${JSON.stringify(SHIM)}`, RSI_PORTS: ports.join(','), RSI_PORTS_DIR: tmp } : {}), ...extraEnv }, timeoutMs: cfg.eval.timeoutMinutes * 60000, idleMs, stopFile: cfg.stopFile,
   });
   if (r.reason === 'stopped') throw new StopError('收到停止指令');
   return r;
