@@ -316,6 +316,7 @@ test('本機 port：只放行事先挑好的，listen(0) 會拿到裡面的一�
   const got = (await Promise.all([run(), run()])).flatMap((r) => { const v = JSON.parse(r.out || '[]'); assert.match(v.pop() || r.err, /\.sock$/); return v; });
   assert.equal(got.length, 10); assert.equal(new Set(got.map((x) => x.port)).size, 10, '兩個行程不能拿到同一個 port');
   assert.ok(got.every((x) => x.address === '127.0.0.1' && ports.includes(x.port)));
+  assert.doesNotMatch(fs.readFileSync('src/rsi/loopback.cjs', 'utf8'), /require\('node:|\?\?|\?\./, '測試會叫起 node 10、12，這個檔也要能載入');
   assert.deepEqual(fs.readdirSync(dir), [], '用完要還'); fs.rmSync(dir, { recursive: true });
 });
 

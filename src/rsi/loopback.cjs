@@ -1,8 +1,9 @@
+// 舊版 node（10、12）也會載入這個檔，所以不寫 node: 前綴，也不用新語法。
 // 沙箱只放行 RSI_PORTS 裡的 port。測試寫 listen(0)（隨便給一個）時，從裡面拿一個還沒用的；位址固定在 localhost。
-const { errorMonitor } = require('node:events');
-const fs = require('node:fs');
-const net = require('node:net');
-const path = require('node:path');
+const { errorMonitor } = require('events');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
 const { listen } = net.Server.prototype;
 const ports = (process.env.RSI_PORTS || '').split(',').filter(Boolean).map(Number);
 const dir = process.env.RSI_PORTS_DIR;
